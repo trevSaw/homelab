@@ -39,6 +39,7 @@
 | kavita | Media | P4‑P5 | present | ./kavita/kavita.md |
 | nextcloud | Productivity | P4‑P5 | present | ./nextcloud/nextcloud.md |
 | sparkyfitness | Productivity | P4‑P5 | present | ./sparkyfitness/sparkyfitness.md |
+| wishlist | Productivity | N/A (new deployment) | present | ./wishlist/wishlist.md |
 | technitium | Infrastructure / DNS | P1 | present | ./technitium/technitium.md |
 | taskbridge | AI | P2 | deprecated (pending removal) | ./taskbridge/taskbridge.md |
 | docker-admin | AI / Administration Boundary | P3 | present | ./docker-admin/docker-admin.md |

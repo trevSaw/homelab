@@ -1,0 +1,53 @@
+name: wishlist
+services:
+  wishlist:
+    # Upstream stable v0.69.0 pinned by multi-arch manifest digest.
+    # Registry: https://github.com/cmintey/wishlist/pkgs/container/wishlist
+    image: ghcr.io/cmintey/wishlist:v0.69.0@sha256:a3c0482c5d55155a3aa96c4cbb63d2aa379f02ae3bbeb76909ffed2b15980f36
+    container_name: wishlist
+    hostname: wishlist
+    restart: unless-stopped
+    # Upstream image has no USER directive and runs as root. Bind mounts are
+    # owned by uid/gid 1000 so the host backup user can read them.
+    env_file:
+      - .env
+    environment:
+      TZ: ${TZ:-Asia/Tokyo}
+    volumes:
+      - /mnt/monarch/appdata/wishlist/data:/usr/src/app/data
+      - /mnt/monarch/appdata/wishlist/uploads:/usr/src/app/uploads
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.wishlist.rule=Host(`wishlist.fatherfankscloud.uk`)
+      - traefik.http.routers.wishlist.entrypoints=websecure
+      - traefik.http.routers.wishlist.tls=true
+      - traefik.http.routers.wishlist.tls.certresolver=le
+      - traefik.http.routers.wishlist.tls.domains[0].main=fatherfankscloud.uk
+      - traefik.http.routers.wishlist.tls.domains[0].sans=*.fatherfankscloud.uk
+      - traefik.http.services.wishlist.loadbalancer.server.port=3280
+      - com.homelab.service=wishlist
+      - com.homelab.domain=productivity
+      - com.homelab.phase=deploy
+      - com.homelab.logging=central
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3280/').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+
+networks:
+  proxy:
+    external: true
