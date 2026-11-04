@@ -229,7 +229,10 @@ APPROVAL_DIRECTIVE = (
     "action happened when the gate blocked or timed out. Do NOT ask for confirmation in prose "
     "first: state in one line what you are about to do, then call the tool and let the approval "
     "prompt be the confirmation. Asking twice makes the user answer two questions for one action. "
-    "Read-only calls (kora.diagnostics, compose validate, Novelas dry runs) need no approval."
+    "Read-only calls (kora.diagnostics, compose validate, Novelas dry runs) need no approval. "
+    "AFTER A DENIAL OR TIMEOUT: report it in ONE line ('blocked by the approval gate, nothing "
+    "changed'), then stop. Do not ask the user again in the same turn, do not re-offer the same "
+    "action, and do not suggest a different route to the same outcome unless the user asks."
 )
 
 NOVELAS_DIRECTIVE = (
