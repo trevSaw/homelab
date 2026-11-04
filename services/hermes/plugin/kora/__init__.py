@@ -30,7 +30,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -66,7 +66,7 @@ DOCKER_ADMIN_TOKEN_FILE = Path(os.environ.get("HERMES_HOME", "/opt/data")) / "do
 DOCKER_ADMIN_READ_TOOLS = {
     "kora.docker_list", "kora.docker_inspect", "kora.docker_logs",
     "kora.docker_health", "kora.docker_image", "kora.docker_networks",
-    "kora.docker_volumes", "kora.novelas_job_status",
+    "kora.docker_volumes", "kora.novelas_job_status", "kora.diagnostics",
 }
 DOCKER_ADMIN_WRITE_TOOLS = {
     "kora.docker_restart", "kora.docker_compose_validate", "kora.docker_compose_up",
@@ -207,6 +207,17 @@ DOCKER_ADMIN_DIRECTIVE = (
 
 # Phase 23 — Novelas fanfic pipeline as ONE named job operation. KORA picks a
 # mode and an inbox batch; docker-admin builds the fixed argv, mounts and image.
+
+# Phase 2 — read-only diagnostics. KORA should look before proposing a write.
+DIAGNOSTICS_DIRECTIVE = (
+    "DIAGNOSTICS (read-only): before proposing any restart or deploy, use kora.diagnostics: "
+    "op=overview (unhealthy/restarting/crashed containers, docker disk usage, free space), "
+    "op=host (load, memory, uptime, filesystem and inode usage), op=container (name=...; restarts, "
+    "OOM flag, health output, ports, mounts, findings), op=logs (name=..., pattern=literal text, "
+    "tail=N; substring only, never a regex), op=ports (port=...), op=compose (project=...). Quote "
+    "the actual numbers you saw (free GB, used %, exit code, finding text) instead of guessing."
+)
+
 NOVELAS_DIRECTIVE = (
     "NOVELAS PIPELINE (Phase 23): when the user wants EPUBs imported into Kavita or converted "
     "to PDFs, use kora.novelas_job_start, then poll kora.novelas_job_status. ASK before starting: "
@@ -746,6 +757,55 @@ def handler_novelas_job_status(args, **kw):
         "GET", "/jobs/novelas/" + quote(job_id, safe="")), sort_keys=True)
 
 
+# Phase 2 — read-only diagnostics. One tool with an op enum keeps the allowlist
+# in a single place instead of six near-duplicate tool definitions.
+def _diag_path(args):
+    op = str(args.get("op", "")).strip()
+    name = str(args.get("name", "") or "").strip()
+    project = str(args.get("project", "") or "").strip()
+    pattern = str(args.get("pattern", "") or "")
+
+    def need(value, field):
+        if not value or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
+            raise ValueError("invalid-or-missing-" + field)
+        return value
+
+    if op in ("overview", "host"):
+        return "/diagnostics/" + op
+    if op == "container":
+        return "/diagnostics/containers/" + quote(need(name, "name"), safe="")
+    if op == "logs":
+        params = {"tail": str(args.get("tail") or 200)}
+        if pattern:
+            if len(pattern) > 120:
+                raise ValueError("pattern-too-long")
+            params["pattern"] = pattern
+        if not args.get("ignore_case", True):
+            params["ignore_case"] = "0"
+        return ("/diagnostics/containers/" + quote(need(name, "name"), safe="")
+                + "/logs?" + urlencode(params))
+    if op == "ports":
+        try:
+            port = int(args.get("port"))
+        except (TypeError, ValueError):
+            raise ValueError("invalid-or-missing-port")
+        if not 1 <= port <= 65535:
+            raise ValueError("invalid-port")
+        return "/diagnostics/ports?" + urlencode({"port": port})
+    if op == "compose":
+        return "/diagnostics/compose/" + quote(need(project, "project"), safe="")
+    raise ValueError("invalid-op")
+
+
+def handler_diagnostics(args, **kw):
+    try:
+        path = _diag_path(args or {})
+    except ValueError as exc:
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": str(exc)}, sort_keys=True)
+    return json.dumps(_docker_admin_request("GET", path, timeout=60.0), sort_keys=True)
+
+
 # ---------------------------------------------------------------------------
 # KORA hooks (structural intelligence + governance + composition + records)
 # ---------------------------------------------------------------------------
@@ -801,7 +861,7 @@ def pre_llm_call(**kw) -> str:
     lead = (contract + "\n\n") if plan else ""
     tail = ("\n\n" + contract) if plan else ""
     mid = (RESEARCH_EVIDENCE_PROTOCOL + "\n\n") if plan else ""
-    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
+    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
 
 
 def pre_tool_call(**kw):
@@ -1117,6 +1177,21 @@ def register(ctx) -> None:
                                                      "confirm": {"type": "boolean"}},
                                       "required": ["project", "confirm"]}},
                       handler_docker_compose_up, description="Deploy/recreate Compose service (controlled write).")
+
+    ctx.register_tool("kora.diagnostics", "kora",
+                      {"name": "kora.diagnostics",
+                       "description": "READ-ONLY troubleshooting via docker-admin, chosen by op: overview (container counts, unhealthy/restarting/crashed lists, docker disk usage, free space), host (load, memory, uptime, filesystem and inode usage), container (state, restarts, OOM flag, health output, ports, mounts, findings), logs (literal substring filter over recent logs, no regex), ports (which containers publish a port), compose (per-project service state).",
+                       "parameters": {"type": "object",
+                                      "properties": {"op": {"type": "string",
+                                                            "enum": ["overview", "host", "container", "logs", "ports", "compose"]},
+                                                     "name": {"type": "string"},
+                                                     "project": {"type": "string"},
+                                                     "port": {"type": "integer"},
+                                                     "pattern": {"type": "string"},
+                                                     "tail": {"type": "integer"},
+                                                     "ignore_case": {"type": "boolean"}},
+                                      "required": ["op"]}},
+                      handler_diagnostics, description="Read-only diagnostics (overview/host/container/logs/ports/compose).")
 
     ctx.register_tool("kora.novelas_job_start", "kora",
                       {"name": "kora.novelas_job_start",

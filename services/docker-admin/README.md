@@ -59,6 +59,12 @@ All endpoints require `Authorization: Bearer $DOCKER_ADMIN_TOKEN` except
 | POST | `/jobs/novelas` | Start one Novelas pipeline job (fixed argv, fixed mounts) | **write** |
 | GET | `/jobs/novelas` | Recent Novelas jobs (state, age) | read |
 | GET | `/jobs/novelas/<job-id>` | One job: container state, log tail, machine-readable result | read |
+| GET | `/diagnostics/overview` | Container counts, unhealthy/restarting/crashed lists, Docker disk usage, free space | read |
+| GET | `/diagnostics/host` | Load average, memory, uptime, filesystem and inode usage | read |
+| GET | `/diagnostics/containers/<name>` | State, restarts, OOM flag, health output, ports, mounts, findings | read |
+| GET | `/diagnostics/containers/<name>/logs?pattern=&tail=` | Literal substring filter over recent logs | read |
+| GET | `/diagnostics/ports?port=N` | Which containers publish or expose a port | read |
+| GET | `/diagnostics/compose/<project>` | Per-project service state (`compose ps`) | read |
 
 **Never exposed:** delete/remove (containers, images, volumes, networks), prune,
 exec, attach, kill, build, pull, push, arbitrary `docker <anything>`, arbitrary
@@ -110,6 +116,26 @@ the job container, which has normal networking. The pipeline posts after writing
 `result.json`, in a `finally` block, so failures and aborted runs report too.
 A failed post is logged and never fails the run. Unset means no notifier —
 callers such as KORA poll `GET /jobs/novelas/<job-id>` instead.
+
+### Diagnostics
+
+Read-only troubleshooting, added so KORA can answer "why is this broken?" before
+proposing a restart or a deploy. Same rules as everything else: fixed argv, no
+shell, bounded output.
+
+- `overview` — totals, plus names of unhealthy, restarting, and non-zero-exited
+  containers, `docker system df`, and free space/inodes per data mount.
+- `host` — load average, memory, uptime, filesystems (from `/proc` and
+  `statvfs`; no host mounts beyond `/hive`, `/ssd`, `/mnt`, `/repo`, all `:ro`).
+- `containers/<name>` — the "why did it die" view: exit code with a plain-language
+  hint, OOM flag, restart count, last healthcheck output, ports, mounts, and a
+  `findings` list.
+- `containers/<name>/logs?pattern=ERROR&tail=200` — **literal substring** filter
+  applied in Python. Over-long patterns are rejected; output is capped at 200
+  lines. Never a regex, never a Docker format template.
+- `ports?port=8080` — exact port-token matching (8080 does not match 80800).
+- `compose/<project>` — `docker compose ps` for one canonical project, using the
+  same project-name guard as `/compose/up`.
 
 ## Security posture
 

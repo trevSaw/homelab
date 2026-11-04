@@ -2,13 +2,24 @@
 
 | Component | Image / Tag | Notes |
 | --- | --- | --- |
-| docker-admin | `homelab/docker-admin:1.1.0` | Locally built (`Dockerfile`); stdlib-only whitelist HTTP server + Novelas job endpoint |
+| docker-admin | `homelab/docker-admin:1.2.0` | Locally built (`Dockerfile`); stdlib-only whitelist HTTP server, Novelas job endpoint, read-only diagnostics |
 | Base image | `python:3.12-slim` | Pinned major/minor (build pulls latest patch) |
 | Docker CLI | host `/usr/bin/docker` | Bind-mounted read-only at runtime (`v29.5.3`) |
 | docker compose plugin | host `/usr/libexec/docker/cli-plugins/docker-compose` | Bind-mounted read-only at runtime (`v5.1.4`) |
-| Image ID | `sha256:68a9131db5e2ecfbf9469c221843a27e88d8be63aac7375330f503bdc1a61d74` | Rebuild on `app.py` change |
+| Image ID | `sha256:2b7accec964f2e1da143a95ebfd43360ff193cc21e3dbf6e16b376b3bd53f4db` | Rebuild on `app.py` change |
 
 ## Changes
+
+### 1.2.0 — 2026-11-04
+
+- Read-only diagnostics: `/diagnostics/overview`, `/host`, `/containers/<name>`,
+  `/containers/<name>/logs`, `/ports`, `/compose/<project>`.
+- Container overview uses a compact fixed `docker inspect --format` template, so
+  large inventories cannot overflow the output cap and truncate JSON.
+- Log filtering is literal substring matching in Python (no regex, no shell,
+  no attacker-controlled Docker format string); 200-line cap, 120-char pattern.
+- `/hive`, `/ssd`, `/mnt` mounted read-only for `statvfs` capacity/inode
+  numbers only. No endpoint reads file contents.
 
 ### 1.1.0 — 2026-11-04
 
