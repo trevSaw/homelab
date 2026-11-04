@@ -53,7 +53,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 PORT = int(os.environ.get("DOCKER_ADMIN_PORT", "8765"))
 REPO = os.environ.get("DOCKER_ADMIN_REPO", "/repo")
@@ -677,6 +677,390 @@ def _novelas_job(job_id: str) -> dict:
     return payload
 
 
+# --- Diagnostics (read-only) ---------------------------------------------- #
+# Troubleshooting reads that answer "why is this broken?" without adding a
+# generic exec. Every call is fixed argv; log filtering happens in Python, so
+# no caller string ever reaches a shell or a Docker format template.
+DIAG_FS_PATHS = ("/hive", "/ssd", "/mnt", "/repo")
+DIAG_MAX_CONTAINERS = 200
+DIAG_DEFAULT_TAIL = 300
+DIAG_MAX_TAIL = 2000
+DIAG_MAX_LINES = 200
+DIAG_MAX_PATTERN = 120
+
+EXIT_HINTS = {
+    0: "exited cleanly",
+    1: "application error",
+    2: "bad arguments or shell misuse",
+    125: "docker run rejected the image or config",
+    126: "command not executable",
+    127: "command not found",
+    134: "aborted (SIGABRT)",
+    137: "SIGKILL - usually OOM or a stop timeout",
+    139: "segmentation fault",
+    143: "SIGTERM - normal stop",
+}
+
+
+def _exit_hint(code) -> str:
+    if code is None:
+        return "not exited"
+    return EXIT_HINTS.get(int(code), "unknown exit code")
+
+
+def _parse_percent(used: float, total: float) -> float:
+    return round(used * 100.0 / total, 1) if total else 0.0
+
+
+def _filesystem_rows(paths=DIAG_FS_PATHS) -> list:
+    """statvfs for the data mounts this container already reads."""
+    rows = []
+    for path in paths:
+        try:
+            st = os.statvfs(path)
+        except OSError:
+            continue
+        block = st.f_frsize or 512
+        total = st.f_blocks * block
+        free = st.f_bavail * block
+        used = total - st.f_bfree * block
+        row = {
+            "path": path,
+            "size_gb": round(total / 1e9, 1),
+            "used_gb": round(used / 1e9, 1),
+            "free_gb": round(free / 1e9, 1),
+            "used_pct": _parse_percent(used, total),
+        }
+        if st.f_files:
+            row["inodes_used_pct"] = _parse_percent(st.f_files - st.f_ffree, st.f_files)
+        rows.append(row)
+    return rows
+
+
+def _filter_log_lines(text: str, pattern: str, ignore_case: bool = True,
+                      max_lines: int = DIAG_MAX_LINES) -> dict:
+    """Literal substring filter (no regex) over already-fetched log text."""
+    lines = text.splitlines()
+    matched = lines
+    if pattern:
+        needle = pattern.lower() if ignore_case else pattern
+        if ignore_case:
+            matched = [line for line in lines if needle in line.lower()]
+        else:
+            matched = [line for line in lines if needle in line]
+    return {
+        "total_lines": len(lines),
+        "matched_lines": len(matched),
+        "truncated": len(matched) > max_lines,
+        "lines": matched[-max_lines:],
+    }
+
+
+def _port_matches(ports_text: str, port: int) -> list:
+    """Which published/exposed ports in `docker ps` output cover this number."""
+    hits = []
+    for token in re.split(r"[,\s]+", ports_text or ""):
+        if not token:
+            continue
+        numbers = re.findall(r"\d+", token)
+        if str(port) in numbers:
+            hits.append(token)
+    return hits
+
+
+def _parse_system_df(raw: str) -> list:
+    rows = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        rows.append({
+            "type": item.get("Type"),
+            "total": item.get("TotalCount"),
+            "active": item.get("Active"),
+            "size": item.get("Size"),
+            "reclaimable": item.get("Reclaimable"),
+        })
+    return rows
+
+
+CONTAINER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def _valid_container_name(name: str) -> str:
+    """Reject anything that could be read as a docker CLI flag."""
+    if not CONTAINER_NAME_RE.match(name or ""):
+        raise AdminError(400, "invalid-container-name", target=name)
+    return name
+
+
+DIAG_INSPECT_TEMPLATE = (
+    "{{.Name}}|{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|"
+    "{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.RestartCount}}|"
+    "{{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}|{{.Config.Image}}"
+)
+
+
+def _parse_diag_lines(raw: str) -> list:
+    """Parse the compact fixed template (never full JSON: it can be huge)."""
+    entries = []
+    for line in raw.splitlines():
+        parts = line.split("|")
+        if len(parts) != 9:
+            continue
+        name, status, running, restarting, code, oom, restarts, health, image = parts
+        try:
+            exit_code = int(code)
+        except ValueError:
+            exit_code = None
+        entries.append({
+            "name": name.lstrip("/"),
+            "image": image,
+            "status": status,
+            "running": running == "true",
+            "restarting": restarting == "true",
+            "exit_code": exit_code,
+            "exit_hint": _exit_hint(exit_code) if running != "true" else None,
+            "oom_killed": oom == "true",
+            "restarts": int(restarts) if restarts.isdigit() else 0,
+            "health": None if health == "-" else health,
+        })
+    return entries
+
+
+def _diag_containers() -> list:
+    rc, out, _ = _run([DOCKER, "ps", "-aq"], timeout=30)
+    if rc != 0 or not out.strip():
+        return []
+    ids = out.split()[:DIAG_MAX_CONTAINERS]
+    rc, raw, err = _run(
+        [DOCKER, "inspect", "--format", DIAG_INSPECT_TEMPLATE] + ids, timeout=60
+    )
+    if rc != 0:
+        raise AdminError(502, "inspect-failed", detail=err.strip()[:300])
+    return _parse_diag_lines(raw)
+
+
+def _diag_entry(obj: dict) -> dict:
+    state = obj.get("State") or {}
+    health = (state.get("Health") or {}).get("Status") if isinstance(state.get("Health"), dict) else None
+    health_log = (state.get("Health") or {}).get("Log") or []
+    last_health = health_log[-1] if health_log else None
+    return {
+        "name": (obj.get("Name") or "").lstrip("/"),
+        "image": (obj.get("Config") or {}).get("Image"),
+        "status": state.get("Status"),
+        "running": state.get("Running"),
+        "restarting": state.get("Restarting"),
+        "exit_code": state.get("ExitCode"),
+        "exit_hint": _exit_hint(state.get("ExitCode")) if not state.get("Running") else None,
+        "oom_killed": state.get("OOMKilled"),
+        "restarts": obj.get("RestartCount"),
+        "health": health,
+        "last_health_output": (last_health or {}).get("Output", "").strip()[:400] or None,
+        "started_at": state.get("StartedAt"),
+        "finished_at": state.get("FinishedAt"),
+    }
+
+
+def _diag_overview() -> dict:
+    entries = _diag_containers()
+    unhealthy = [e["name"] for e in entries if e.get("health") == "unhealthy"]
+    restarting = [e["name"] for e in entries if e.get("restarting")]
+    crashed = [
+        e["name"] for e in entries
+        if not e.get("running") and (e.get("exit_code") or 0) not in (0, None)
+    ]
+    flapping = [e["name"] for e in entries if (e.get("restarts") or 0) > 0]
+    rc, df_raw, _ = _run([DOCKER, "system", "df", "--format", "{{json .}}"], timeout=60)
+    return {
+        "service": "docker-admin",
+        "containers": {
+            "total": len(entries),
+            "running": sum(1 for e in entries if e.get("running")),
+            "exited": sum(1 for e in entries if e.get("status") == "exited"),
+            "unhealthy": unhealthy,
+            "restarting": restarting,
+            "exited_nonzero": crashed[:10],
+            "with_restarts": flapping[:10],
+        },
+        "docker_disk": _parse_system_df(df_raw) if rc == 0 else [],
+        "filesystems": _filesystem_rows(),
+    }
+
+
+def _diag_host() -> dict:
+    load = list(os.getloadavg())
+    mem = {}
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                if key in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                    mem[key] = int(rest.split()[0]) * 1024
+    except OSError:
+        pass
+    mem_out = {
+        key: round(value / 1e9, 2)
+        for key, value in mem.items()
+    }
+    if mem.get("MemTotal"):
+        used = mem["MemTotal"] - mem.get("MemAvailable", 0)
+        mem_out["used_pct"] = _parse_percent(used, mem["MemTotal"])
+    uptime = None
+    try:
+        with open("/proc/uptime", encoding="utf-8") as fh:
+            uptime = round(float(fh.read().split()[0]) / 3600.0, 1)
+    except (OSError, ValueError):
+        pass
+    return {
+        "service": "docker-admin",
+        "note": "host /proc as seen from inside the container; load and memory are host-wide",
+        "cpu_count": os.cpu_count(),
+        "load_1_5_15": load,
+        "uptime_hours": uptime,
+        "memory_gb": mem_out,
+        "filesystems": _filesystem_rows(),
+    }
+
+
+def _diag_container(name: str) -> dict:
+    rc, out, err = _run([DOCKER, "inspect", name], timeout=30)
+    if rc != 0:
+        raise AdminError(404, "container-not-found", target=name)
+    try:
+        obj = json.loads(out)[0]
+    except Exception:
+        raise AdminError(502, "inspect-unparseable", target=name)
+
+    host = obj.get("HostConfig") or {}
+    entry = _diag_entry(obj)
+    entry["restart_policy"] = host.get("RestartPolicy", {}).get("Name")
+    entry["memory_limit_mb"] = (host.get("Memory") or 0) // (1024 * 1024) or None
+    entry["nano_cpus"] = host.get("NanoCpus") or None
+    entry["read_only_rootfs"] = bool(host.get("ReadonlyRootfs"))
+    entry["networks"] = sorted(((obj.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+    entry["ports"] = {
+        port: (cfg[0].get("HostPort") if cfg else None)
+        for port, cfg in ((obj.get("NetworkSettings") or {}).get("Ports") or {}).items()
+    }
+    entry["mounts"] = [
+        {
+            "source": m.get("Source"),
+            "destination": m.get("Destination"),
+            "rw": m.get("RW"),
+        }
+        for m in obj.get("Mounts") or []
+    ]
+    findings = []
+    if entry["oom_killed"]:
+        findings.append("container was OOM-killed (raise the memory limit or fix the leak)")
+    if entry["health"] == "unhealthy":
+        findings.append("healthcheck is failing: " + (entry.get("last_health_output") or "no output"))
+    if entry["health"] is None:
+        findings.append("no healthcheck configured, so Docker cannot report liveness")
+    if (entry["restarts"] or 0) >= 3:
+        findings.append(f"restarted {entry['restarts']} times - flapping")
+    if not entry["running"] and (entry["exit_code"] or 0) not in (0, None):
+        findings.append(f"exited {entry['exit_code']}: {entry['exit_hint']}")
+    entry["service"] = "docker-admin"
+    entry["findings"] = findings
+    return entry
+
+
+def _diag_logs(name: str, tail: int, pattern: str, ignore_case: bool) -> dict:
+    if len(pattern) > DIAG_MAX_PATTERN:
+        raise AdminError(400, "pattern-too-long", max=DIAG_MAX_PATTERN)
+    rc, out, err = _run(
+        [DOCKER, "logs", "--tail", str(tail), "--timestamps", name], timeout=30
+    )
+    if rc != 0:
+        raise AdminError(502, "logs-unavailable", target=name, detail=err.strip()[:300])
+    result = _filter_log_lines(out + err, pattern, ignore_case=ignore_case)
+    result.update({
+        "service": "docker-admin",
+        "container": name,
+        "tail": tail,
+        "pattern": pattern,
+        "ignore_case": ignore_case,
+    })
+    return result
+
+
+def _diag_ports(port: int) -> dict:
+    rc, out, err = _run(
+        [DOCKER, "ps", "-a", "--format", "{{.Names}}\t{{.Ports}}\t{{.Status}}"], timeout=30
+    )
+    if rc != 0:
+        raise AdminError(502, "ps-failed", detail=err.strip()[:300])
+    matches = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        hits = _port_matches(parts[1], port)
+        if hits:
+            matches.append({
+                "container": parts[0],
+                "ports": parts[1],
+                "status": parts[2] if len(parts) > 2 else None,
+            })
+    return {
+        "service": "docker-admin",
+        "port": port,
+        "count": len(matches),
+        "containers": matches,
+    }
+
+
+def _diag_compose(project: str) -> dict:
+    path = _compose_file(project)
+    directory = os.path.dirname(path)
+    rc, out, err = _run(
+        [DOCKER, "compose", "--project-directory", directory, "-f", path,
+         "ps", "--all", "--format", "json"],
+        timeout=60, cwd=directory,
+    )
+    if rc != 0:
+        raise AdminError(502, "compose-ps-failed", detail=err.strip()[:300])
+    items = []
+    text = out.strip()
+    if text.startswith("["):
+        try:
+            items = json.loads(text)
+        except Exception:
+            items = []
+    else:
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    items.append(json.loads(line))
+                except Exception:
+                    continue
+    trimmed = [
+        {
+            "service": item.get("Service"),
+            "name": item.get("Name"),
+            "state": item.get("State"),
+            "health": item.get("Health"),
+            "status": item.get("Status"),
+            "ports": item.get("Publishers") or item.get("Ports"),
+        }
+        for item in items
+    ]
+    return {
+        "service": "docker-admin",
+        "project": project,
+        "count": len(trimmed),
+        "services": trimmed,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "docker-admin/" + VERSION
 
@@ -747,6 +1131,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, _novelas_jobs())
             if len(parts) == 3 and parts[0] == "jobs" and parts[1] == "novelas":
                 return self._send(200, _novelas_job(parts[2]))
+            if path == "/diagnostics/overview":
+                return self._send(200, _diag_overview())
+            if path == "/diagnostics/host":
+                return self._send(200, _diag_host())
+            if len(parts) == 3 and parts[0] == "diagnostics" and parts[1] == "containers":
+                return self._send(200, _diag_container(_valid_container_name(parts[2])))
+            if (len(parts) == 4 and parts[0] == "diagnostics"
+                    and parts[1] == "containers" and parts[3] == "logs"):
+                name = _valid_container_name(parts[2])
+                try:
+                    tail = int((query.get("tail") or [DIAG_DEFAULT_TAIL])[0])
+                except (TypeError, ValueError):
+                    tail = DIAG_DEFAULT_TAIL
+                tail = max(1, min(tail, DIAG_MAX_TAIL))
+                pattern = (query.get("pattern") or [""])[0]
+                ignore_case = (query.get("ignore_case") or ["1"])[0] not in ("0", "false", "no")
+                return self._send(200, _diag_logs(name, tail, pattern, ignore_case))
+            if path == "/diagnostics/ports":
+                try:
+                    port = int((query.get("port") or [""])[0])
+                except (TypeError, ValueError):
+                    raise AdminError(400, "port-required", detail="pass ?port=<1-65535>")
+                if not 1 <= port <= 65535:
+                    raise AdminError(400, "invalid-port", target=port)
+                return self._send(200, _diag_ports(port))
+            if len(parts) == 3 and parts[0] == "diagnostics" and parts[1] == "compose":
+                return self._send(200, _diag_compose(parts[2]))
             return self._send(404, {"status": "error", "error": "not-found", "path": path})
         except AdminError as e:
             return self._send(e.status, {"status": "error", "error": e.message, **e.extra})

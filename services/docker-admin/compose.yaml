@@ -23,7 +23,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: homelab/docker-admin:1.1.0
+    image: homelab/docker-admin:1.2.0
     container_name: docker-admin
     hostname: docker-admin
     restart: unless-stopped
@@ -58,6 +58,12 @@ services:
       # validation/deploy. Contains gitignored .env files; the HTTP API never
       # returns file contents or resolved Compose output.
       - /home/fatherfrank/projects/homelab:/repo:ro
+      # Read-only data mounts, used only for statvfs (free space / inodes) in
+      # /diagnostics/host. There is no file-reading endpoint, so these expose
+      # capacity numbers only.
+      - /hive:/hive:ro
+      - /ssd:/ssd:ro
+      - /mnt:/mnt:ro
       # Reuse the host Docker CLI + compose plugin (read-only binaries).
       - /usr/bin/docker:/usr/local/bin/docker:ro
       - /usr/libexec/docker/cli-plugins:/usr/local/lib/docker/cli-plugins:ro

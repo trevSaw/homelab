@@ -148,3 +148,58 @@ def test_novelas_job_id_validation(mod):
     assert mod.JOB_NAME_RE.match("novelas-job-0123456789ab")
     assert not mod.JOB_NAME_RE.match("sonarr")
     assert not mod.JOB_NAME_RE.match("novelas-job-0123456789ab-extra")
+
+
+# --- Diagnostics (read-only) ---------------------------------------------- #
+
+def test_log_filter_is_literal_not_regex(mod):
+    text = "2026-11-04 start ok\n2026-11-04 ERROR a.*b\n2026-11-04 error lower case\n"
+    hit = mod._filter_log_lines(text, "error")
+    assert hit["matched_lines"] == 2          # case-insensitive by default
+    assert hit["total_lines"] == 3
+    assert all("ERROR" in line or "error" in line for line in hit["lines"])
+    # "a.*b" must be treated as text, never as a pattern
+    assert mod._filter_log_lines(text, "a.*b")["matched_lines"] == 1
+    assert mod._filter_log_lines(text, "error", ignore_case=False)["matched_lines"] == 1
+    assert mod._filter_log_lines("", "")["matched_lines"] == 0
+
+
+def test_log_filter_caps_output(mod):
+    text = "\n".join(f"line {i}" for i in range(500))
+    out = mod._filter_log_lines(text, "", max_lines=10)
+    assert out["truncated"] is True
+    assert len(out["lines"]) == 10
+    assert out["lines"][-1] == "line 499"
+
+
+def test_port_matching_is_exact(mod):
+    text = "0.0.0.0:8080->80/tcp, :::8080->80/tcp"
+    assert mod._port_matches(text, 8080)
+    assert not mod._port_matches(text, 808)      # not a prefix match
+    assert not mod._port_matches(text, 80800)
+    assert mod._port_matches("9000/tcp", 9000)
+
+
+def test_system_df_parsing(mod):
+    raw = (
+        '{"Type":"Images","TotalCount":"12","Active":"4","Size":"5.1GB","Reclaimable":"2GB (39%)"}\n'
+        'garbage line\n'
+        '{"Type":"Containers","TotalCount":"9","Active":"9","Size":"1GB","Reclaimable":"0B"}\n'
+    )
+    rows = mod._parse_system_df(raw)
+    assert [r["type"] for r in rows] == ["Images", "Containers"]
+    assert rows[0]["size"] == "5.1GB"
+
+
+def test_container_name_rejects_flags(mod):
+    assert mod._valid_container_name("kavita") == "kavita"
+    for bad in ["", "-H", "--format", "a/b", "a b", "x;rm"]:
+        with pytest.raises(mod.AdminError):
+            mod._valid_container_name(bad)
+
+
+def test_exit_hints(mod):
+    assert "OOM" in mod._exit_hint(137)
+    assert "SIGTERM" in mod._exit_hint(143)
+    assert mod._exit_hint(0) == "exited cleanly"
+    assert mod._exit_hint(None) == "not exited"
