@@ -56,6 +56,9 @@ All endpoints require `Authorization: Bearer $DOCKER_ADMIN_TOKEN` except
 | POST | `/containers/<name>/restart` | Restart one container, then verify | **write** |
 | POST | `/compose/validate` | `docker compose config --quiet` for one project | read |
 | POST | `/compose/up` | `docker compose up -d --no-build` for one project (recreate/deploy), then report | **write** |
+| POST | `/jobs/novelas` | Start one Novelas pipeline job (fixed argv, fixed mounts) | **write** |
+| GET | `/jobs/novelas` | Recent Novelas jobs (state, age) | read |
+| GET | `/jobs/novelas/<job-id>` | One job: container state, log tail, machine-readable result | read |
 
 **Never exposed:** delete/remove (containers, images, volumes, networks), prune,
 exec, attach, kill, build, pull, push, arbitrary `docker <anything>`, arbitrary
@@ -64,6 +67,49 @@ Docker API paths, raw `docker compose config` output (would resolve secrets).
 **Control-plane protection:** the helper refuses to restart `hermes` or
 `docker-admin`, and refuses to `compose up` `hermes`, `docker-admin` or the
 deprecated `taskbridge`. Write endpoints require `{"confirm": true}`.
+
+### The Novelas job
+
+`POST /jobs/novelas` is a single named operation, not a general exec. The
+caller chooses an enum and a batch name; everything else is fixed in `app.py`:
+
+```json
+{"mode": "1|2|3", "batch": "wife-20261104", "preset": "wife",
+ "library": "Novelas", "filter_user": "Crazytchic",
+ "dry_run": false, "confirm": true}
+```
+
+- `mode`: `1` import into Kavita, `2` PDFs only, `3` both.
+- `batch` or `preset` is required. `batch` must match
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` and must exist in the Nextcloud inbox.
+- `library` / `filter_user` must match `^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$` and
+  are validated against the Kavita database by the pipeline itself.
+- `confirm: true` is required unless `dry_run: true`.
+
+The job runs in the pinned Calibre image with these fixed mounts: the fanfic
+library (rw), the Kavita config directory (ro, needed for `-wal`/`-shm`),
+the Nextcloud data directory (rw), the script directory (ro), and the Docker
+socket (the pipeline runs its own calibre/nextcloud steps). Argv is built as
+a list — there is no shell — and the request never reaches a shell string.
+
+Results are mirrored to a per-job JSON file inside the container and copied out
+on `GET /jobs/novelas/<job-id>`, so callers read structured counts rather than
+prose. Exited job containers are pruned by count (25 newest kept); the only
+`docker rm` in the helper targets container names matching
+`novelas-job-[a-f0-9]{12}`.
+
+### Completion notifier (optional)
+
+Set `NOVELAS_NOTIFY_WEBHOOK` in `.env` to a Discord webhook URL and every job
+posts one summary message on completion (mode, library, batch, imported /
+duplicates / pdfs / failed, any `Other` routing, and a dry-run marker).
+
+The helper itself never makes the HTTP call: it sits on the internal-only
+`kora-admin` network with no egress and no DNS, so it only forwards the URL to
+the job container, which has normal networking. The pipeline posts after writing
+`result.json`, in a `finally` block, so failures and aborted runs report too.
+A failed post is logged and never fails the run. Unset means no notifier —
+callers such as KORA poll `GET /jobs/novelas/<job-id>` instead.
 
 ## Security posture
 

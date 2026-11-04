@@ -23,7 +23,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: homelab/docker-admin:1.0.0
+    image: homelab/docker-admin:1.1.0
     container_name: docker-admin
     hostname: docker-admin
     restart: unless-stopped
@@ -42,6 +42,13 @@ services:
       DOCKER_ADMIN_PORT: "8765"
       DOCKER_ADMIN_REPO: /repo
       DOCKER_ADMIN_DOCKER: /usr/local/bin/docker
+      # Host-side path of the same repo. The helper sees /repo, but the Docker
+      # daemon resolves -v sources on the host, so job containers must mount
+      # this path (not /repo).
+      DOCKER_ADMIN_HOST_REPO: ${DOCKER_ADMIN_HOST_REPO:-/home/fatherfrank/projects/homelab}
+      # Optional Discord webhook for Novelas job completion messages. Empty
+      # disables the notifier entirely (the default); KORA polling still works.
+      NOVELAS_NOTIFY_WEBHOOK: ${NOVELAS_NOTIFY_WEBHOOK:-}
       # Writable (tmpfs) CLI config dir on the read-only rootfs.
       DOCKER_CONFIG: /tmp/.docker
     volumes:

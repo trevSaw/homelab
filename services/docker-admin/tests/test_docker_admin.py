@@ -94,3 +94,57 @@ def test_control_plane_protected(mod):
     assert "docker-admin" in mod.DENY_RESTART
     assert "hermes" in mod.DENY_DEPLOY_PROJECTS
     assert "docker-admin" in mod.DENY_DEPLOY_PROJECTS
+
+
+# --- Novelas job endpoint ------------------------------------------------- #
+
+def test_novelas_argv_is_enum_only(mod):
+    argv, meta = mod._novelas_argv(
+        {"mode": "3", "batch": "wife-20261104", "library": "Novelas",
+         "filter_user": "Crazytchic", "confirm": True}
+    )
+    assert argv[:4] == ["run", "--json", "--mode", "3"]
+    assert "--yes" in argv
+    assert "--dry-run" not in argv
+    assert meta["batch"] == "wife-20261104"
+    # fixed shape: nothing free-form reaches a shell
+    assert all(isinstance(part, str) for part in argv)
+    for forbidden in ("sh", "-c", ";", "&&", "|", "$("):
+        assert forbidden not in argv
+
+
+def test_novelas_argv_dry_run_skips_confirmation(mod):
+    argv, _ = mod._novelas_argv({"mode": "2", "preset": "wife", "dry_run": True})
+    assert "--dry-run" in argv
+    assert "--yes" not in argv
+
+
+def test_novelas_rejects_bad_input(mod):
+    bad = [
+        {"mode": "4", "batch": "x"},              # mode not in 1|2|3
+        {"mode": "3", "batch": "../etc"},          # traversal
+        {"mode": "3", "batch": "a/b"},             # path separator
+        {"mode": "3", "batch": "_done"},           # reserved prefix
+        {"mode": "3", "batch": "a;rm -rf /"},      # shell metacharacters
+        {"mode": "3"},                             # neither batch nor preset
+        {"mode": "3", "preset": "Wife Mode"},      # preset charset
+        {"mode": "3", "batch": "ok", "library": "Novelas;id"},
+        {"mode": "3", "batch": "ok", "filter_user": "$(id)"},
+    ]
+    for body in bad:
+        with pytest.raises(mod.AdminError):
+            mod._novelas_argv(body)
+
+
+def test_novelas_requires_confirmation_for_real_runs(mod):
+    with pytest.raises(mod.AdminError):
+        mod._novelas_start({"mode": "3", "batch": "wife-test"})
+
+
+def test_novelas_job_id_validation(mod):
+    assert mod.JOB_ID_RE.match("0123456789ab")
+    for bad in ["", "0123", "0123456789AB", "../x", "0123456789ab;x"]:
+        assert not mod.JOB_ID_RE.match(bad), bad
+    assert mod.JOB_NAME_RE.match("novelas-job-0123456789ab")
+    assert not mod.JOB_NAME_RE.match("sonarr")
+    assert not mod.JOB_NAME_RE.match("novelas-job-0123456789ab-extra")

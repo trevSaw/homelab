@@ -66,10 +66,11 @@ DOCKER_ADMIN_TOKEN_FILE = Path(os.environ.get("HERMES_HOME", "/opt/data")) / "do
 DOCKER_ADMIN_READ_TOOLS = {
     "kora.docker_list", "kora.docker_inspect", "kora.docker_logs",
     "kora.docker_health", "kora.docker_image", "kora.docker_networks",
-    "kora.docker_volumes",
+    "kora.docker_volumes", "kora.novelas_job_status",
 }
 DOCKER_ADMIN_WRITE_TOOLS = {
     "kora.docker_restart", "kora.docker_compose_validate", "kora.docker_compose_up",
+    "kora.novelas_job_start",
 }
 DOCKER_ADMIN_TOOLS = DOCKER_ADMIN_READ_TOOLS | DOCKER_ADMIN_WRITE_TOOLS
 
@@ -202,6 +203,22 @@ DOCKER_ADMIN_DIRECTIVE = (
     "exist because inspect failed. (5) The helper refuses restart/deploy of the control plane "
     "(hermes, docker-admin) \u2014 report that honestly. (6) The canonical repo is the configuration "
     "source of truth; running state is evidence only."
+)
+
+# Phase 23 — Novelas fanfic pipeline as ONE named job operation. KORA picks a
+# mode and an inbox batch; docker-admin builds the fixed argv, mounts and image.
+NOVELAS_DIRECTIVE = (
+    "NOVELAS PIPELINE (Phase 23): when the user wants EPUBs imported into Kavita or converted "
+    "to PDFs, use kora.novelas_job_start, then poll kora.novelas_job_status. ASK before starting: "
+    "(1) which batch, listing first (the user drops folders/zips in Nextcloud Kavita/imports); "
+    "(2) which Kavita library; (3) which Kavita user's Smart Filters define the fandom shows "
+    "(commonly Crazytchic); (4) mode 1=Kavita import, 2=PDFs, 3=both. Offer a dry_run first and "
+    "show its counts. Only then start the real job with confirm=true. 'wife mode' means "
+    "preset=wife (Crazytchic, Novelas library, mode 3) and needs no questions \u2014 but never "
+    "invent a batch: if the inbox has nothing matching, say so. Report the result counts from "
+    "the job's result object (imported, skipped_duplicates, pdfs_created, failed, routed.Other), "
+    "and name any files routed to Other so silent mis-tagging is visible. Never claim an import "
+    "or PDF exists before the job reports ok."
 )
 
 # Phase 5 — external web research via the self-hosted SearXNG instance, using
@@ -704,6 +721,31 @@ def handler_docker_compose_up(args, **kw):
         "POST", "/compose/up", body, timeout=300.0), sort_keys=True)
 
 
+def handler_novelas_job_start(args, **kw):
+    """Start one Novelas pipeline job (fixed argv on the docker-admin side)."""
+    args = args or {}
+    body = {
+        "mode": str(args.get("mode", "")).strip(),
+        "dry_run": bool(args.get("dry_run", False)),
+        "confirm": bool(args.get("confirm", False)),
+    }
+    for field in ("batch", "preset", "library", "filter_user"):
+        value = str(args.get(field, "") or "").strip()
+        if value:
+            body[field] = value
+    return json.dumps(_docker_admin_request(
+        "POST", "/jobs/novelas", body, timeout=60.0), sort_keys=True)
+
+
+def handler_novelas_job_status(args, **kw):
+    job_id = str((args or {}).get("job_id", "")).strip()
+    if not re.fullmatch(r"[a-f0-9]{12}", job_id):
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "invalid-or-missing-job-id"}, sort_keys=True)
+    return json.dumps(_docker_admin_request(
+        "GET", "/jobs/novelas/" + quote(job_id, safe="")), sort_keys=True)
+
+
 # ---------------------------------------------------------------------------
 # KORA hooks (structural intelligence + governance + composition + records)
 # ---------------------------------------------------------------------------
@@ -759,7 +801,7 @@ def pre_llm_call(**kw) -> str:
     lead = (contract + "\n\n") if plan else ""
     tail = ("\n\n" + contract) if plan else ""
     mid = (RESEARCH_EVIDENCE_PROTOCOL + "\n\n") if plan else ""
-    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
+    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
 
 
 def pre_tool_call(**kw):
@@ -1075,6 +1117,27 @@ def register(ctx) -> None:
                                                      "confirm": {"type": "boolean"}},
                                       "required": ["project", "confirm"]}},
                       handler_docker_compose_up, description="Deploy/recreate Compose service (controlled write).")
+
+    ctx.register_tool("kora.novelas_job_start", "kora",
+                      {"name": "kora.novelas_job_start",
+                       "description": "CONTROLLED WRITE: start one Novelas fanfic pipeline job (EPUB -> Calibre/Kavita and/or PDF -> Nextcloud). Fixed argv on the docker-admin side; no shell. Give mode 1|2|3 plus a batch from the Nextcloud inbox, or preset='wife'. Requires confirm=true unless dry_run=true.",
+                       "parameters": {"type": "object",
+                                      "properties": {"mode": {"type": "string", "enum": ["1", "2", "3"]},
+                                                     "batch": {"type": "string"},
+                                                     "preset": {"type": "string"},
+                                                     "library": {"type": "string"},
+                                                     "filter_user": {"type": "string"},
+                                                     "dry_run": {"type": "boolean"},
+                                                     "confirm": {"type": "boolean"}},
+                                      "required": ["mode"]}},
+                      handler_novelas_job_start, description="Start a Novelas pipeline job (controlled write).")
+    ctx.register_tool("kora.novelas_job_status", "kora",
+                      {"name": "kora.novelas_job_status",
+                       "description": "Poll one Novelas job: container state, log tail, and the machine-readable result object (imported, skipped_duplicates, pdfs_created, failed, routed).",
+                       "parameters": {"type": "object",
+                                      "properties": {"job_id": {"type": "string"}},
+                                      "required": ["job_id"]}},
+                      handler_novelas_job_status, description="Novelas job status and result (read-only).")
 
     # KORA seeds one knowledge document into the real Chroma service.
     import threading

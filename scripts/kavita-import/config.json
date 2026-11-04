@@ -1,0 +1,41 @@
+{
+  "calibre_library": "/hive/library/Kavita/fanfic/novelas",
+  "kavita_export": "/hive/library/Kavita/fanfic/novelas-kavita",
+  "staging_root": "/hive/library/Kavita/fanfic/_kavita-import",
+  "archive_root": "/hive/library/Kavita/fanfic/_archive",
+  "kavita_db": "/ssd/appdata/kavita/config/kavita.db",
+  "kavita_library_id": 6,
+  "kavita_api_key": "128CwsLacDsVd5qqIpD4cwXzJEMpKyjr",
+  "kavita_container": "kavita",
+  "calibre_image": "lscr.io/linuxserver/calibre:latest",
+  "nextcloud_container": "nextcloud",
+  "nc_data_host": "/hive/cloud/data/fatherfranku/files",
+  "nc_data_container": "/var/www/html/data/fatherfranku/files",
+  "nc_user": "fatherfranku",
+  "nc_import_root": "Kavita/Books",
+  "nc_inbox": "Kavita/imports",
+  "nc_pdf_dir": "Kavita/Books/Novelas PDF",
+  "filter_user": "Crazytchic",
+  "crossovers_parent": "Crossovers",
+  "other_parent": "Other",
+  "export_template": "{series}/{title} - {authors} [{id}]",
+  "presets": {
+    "wife": {
+      "description": "Crazytchic, Novelas library, import + PDFs, no questions",
+      "mode": "3",
+      "library": "Novelas",
+      "filter_user": "Crazytchic",
+      "yes": true,
+      "batch_prefix": "wife-",
+      "max_age_hours": 12
+    }
+  },
+  "parent_of": {
+    "The Mandalorian": "Star Wars",
+    "The Falcon and the Winter Soldier": "Marvel",
+    "Moon Knight": "Marvel",
+    "House of the Dragon": "A Song of Ice and Fire",
+    "Game of Thrones": "A Song of Ice and Fire",
+    "A Knight of the Seven Kingdoms": "A Song of Ice and Fire"
+  }
+}

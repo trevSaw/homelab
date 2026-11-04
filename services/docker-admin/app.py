@@ -25,10 +25,19 @@ Exposed (all require ``Authorization: Bearer <token>`` except ``/healthz``):
   POST /containers/<name>/restart    {"confirm": true}
   POST /compose/validate             {"project": "...", "service": "..." (optional)}
   POST /compose/up                   {"project": "...", "service": "..." (optional), "confirm": true}
+  POST /jobs/novelas                 {"mode": "1|2|3", "batch": "...", "preset": "...",
+                                      "library": "...", "filter_user": "...",
+                                      "dry_run": false, "confirm": true}
+  GET  /jobs/novelas                 recent Novelas jobs
+  GET  /jobs/novelas/<job-id>        one job: state, logs tail, result JSON
 
 Intentionally NOT exposed: rm/delete, rmi, volume/network removal, prune,
 exec, attach, kill, build, pull, push, arbitrary ``docker <anything>``, or
 arbitrary Docker API paths.
+
+``/jobs/novelas`` is a single named operation, not a general exec: the pipeline
+argv is built here from validated enums, the mounts and image are fixed in this
+file, and the request never reaches a shell.
 """
 
 from __future__ import annotations
@@ -37,13 +46,14 @@ import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 PORT = int(os.environ.get("DOCKER_ADMIN_PORT", "8765"))
 REPO = os.environ.get("DOCKER_ADMIN_REPO", "/repo")
@@ -69,6 +79,40 @@ MAX_OUTPUT_BYTES = 200_000
 # through this helper (a model must not restart the brain or its own tool).
 DENY_RESTART = {"hermes", "docker-admin"}
 DENY_DEPLOY_PROJECTS = {"hermes", "docker-admin", "taskbridge"}
+
+# --- Novelas job runner ---------------------------------------------------- #
+# One named operation, not a general exec. The caller may pick a mode, a batch
+# name, a library name and a filter user; image, mounts, entrypoint and argv
+# shape are fixed here. Nothing is passed through a shell.
+NOVELAS_IMAGE = os.environ.get(
+    "DOCKER_ADMIN_NOVELAS_IMAGE", "lscr.io/linuxserver/calibre:latest"
+)
+NOVELAS_SCRIPT_DIR = os.path.join(REPO, "scripts", "kavita-import")
+# Host-side path of the same directory. The helper sees /repo, but the Docker
+# daemon resolves -v sources on the host, so job mounts must use this path.
+NOVELAS_HOST_REPO = os.environ.get(
+    "DOCKER_ADMIN_HOST_REPO", "/home/fatherfrank/projects/homelab"
+)
+NOVELAS_SCRIPT_DIR_HOST = os.path.join(NOVELAS_HOST_REPO, "scripts", "kavita-import")
+NOVELAS_FANFIC = "/hive/library/Kavita/fanfic"
+# Mount the whole config dir: SQLite needs the -wal/-shm siblings.
+NOVELAS_DB_DIR = "/ssd/appdata/kavita/config"
+NOVELAS_NC_DATA = "/hive/cloud/data/fatherfranku/files"
+NOVELAS_RESULT_DIR = NOVELAS_FANFIC + "/_kavita-import/jobs"
+NOVELAS_LABEL = "com.homelab.job=novelas"
+NOVELAS_JOB_PREFIX = "novelas-job-"
+NOVELAS_MODES = {"1", "2", "3"}
+NOVELAS_KEEP_EXITED = 25
+# Optional Discord webhook. This container sits on an internal-only network,
+# so it never posts the notification itself; it passes the URL to the job
+# container, which has normal egress and reports its own result.
+NOVELAS_WEBHOOK = os.environ.get("NOVELAS_NOTIFY_WEBHOOK", "").strip()
+
+JOB_ID_RE = re.compile(r"^[a-f0-9]{12}$")
+JOB_NAME_RE = re.compile(r"^novelas-job-[a-f0-9]{12}$")
+BATCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+PRESET_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+NAME_ARG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 
 
 class AdminError(Exception):
@@ -446,6 +490,193 @@ def _restart_container(name: str) -> dict:
     return result
 
 
+def _novelas_argv(body: dict):
+    """Validate a Novelas request and return (argv, meta). Enums only."""
+    mode = str(body.get("mode") or "").strip()
+    if mode not in NOVELAS_MODES:
+        raise AdminError(400, "invalid-mode", allowed=sorted(NOVELAS_MODES))
+
+    preset = body.get("preset")
+    batch = body.get("batch")
+    if preset is not None:
+        preset = str(preset).strip()
+        if not PRESET_RE.match(preset):
+            raise AdminError(400, "invalid-preset")
+    if batch is not None:
+        batch = str(batch).strip()
+        if not BATCH_RE.match(batch):
+            raise AdminError(400, "invalid-batch")
+    if not preset and not batch:
+        raise AdminError(400, "batch-or-preset-required",
+                         detail="give a batch name from the inbox, or a preset")
+
+    dry_run = body.get("dry_run") is True
+    argv = ["run", "--json", "--mode", mode]
+    if preset:
+        argv += ["--preset", preset]
+    if batch:
+        argv += ["--batch", batch]
+    for field, flag in (("library", "--library"), ("filter_user", "--filter-user")):
+        value = body.get(field)
+        if value:
+            value = str(value).strip()
+            if not NAME_ARG_RE.match(value):
+                raise AdminError(400, f"invalid-{field.replace('_', '-')}")
+            argv += [flag, value]
+    argv.append("--dry-run" if dry_run else "--yes")
+    return argv, {
+        "mode": mode,
+        "preset": preset,
+        "batch": batch,
+        "dry_run": dry_run,
+    }
+
+
+def _prune_novelas_jobs(keep: int = NOVELAS_KEEP_EXITED) -> int:
+    """Remove only this helper's own exited job containers, oldest first."""
+    rc, out, _ = _run([
+        DOCKER, "ps", "--all",
+        "--filter", "label=" + NOVELAS_LABEL,
+        "--filter", "status=exited",
+        "--format", "{{.Names}}",
+    ])
+    if rc != 0:
+        return 0
+    names = [n for n in out.split() if JOB_NAME_RE.match(n)]
+    removed = 0
+    for name in names[keep:]:
+        rm_rc, _, _ = _run([DOCKER, "rm", name], timeout=30)
+        if rm_rc == 0:
+            removed += 1
+    return removed
+
+
+def _novelas_start(body: dict) -> dict:
+    dry_run = body.get("dry_run") is True
+    if not dry_run and body.get("confirm") is not True:
+        raise AdminError(400, "confirmation-required")
+    argv, meta = _novelas_argv(body)
+    if not os.path.isdir(NOVELAS_SCRIPT_DIR):
+        raise AdminError(503, "pipeline-not-mounted", path=NOVELAS_SCRIPT_DIR)
+
+    _prune_novelas_jobs()
+    job_id = secrets.token_hex(6)
+    name = NOVELAS_JOB_PREFIX + job_id
+    result_path = f"{NOVELAS_RESULT_DIR}/{job_id}.json"
+    cmd = [
+        DOCKER, "run", "-d",
+        "--name", name,
+        "--label", NOVELAS_LABEL,
+        "--label", "com.homelab.job.id=" + job_id,
+        "--user", "1000:1000",
+        "--group-add", "999",
+        "-e", "HOME=/tmp",
+        "-e", "NOVELAS_RESULT_PATH=" + result_path,
+    ]
+    if NOVELAS_WEBHOOK:
+        cmd += ["-e", "NOVELAS_NOTIFY_WEBHOOK=" + NOVELAS_WEBHOOK]
+    cmd += [
+        "-v", f"{NOVELAS_FANFIC}:{NOVELAS_FANFIC}",
+        "-v", f"{NOVELAS_DB_DIR}:{NOVELAS_DB_DIR}:ro",
+        "-v", f"{NOVELAS_NC_DATA}:{NOVELAS_NC_DATA}",
+        "-v", f"{NOVELAS_SCRIPT_DIR_HOST}:/app:ro",
+        "-v", "/var/run/docker.sock:/var/run/docker.sock",
+        "--entrypoint", "python3",
+        NOVELAS_IMAGE,
+        "/app/novelas.py",
+    ] + argv
+    rc, out, err = _run(cmd, timeout=60)
+    if rc != 0:
+        raise AdminError(502, "job-start-failed", detail=(err or out).strip()[:500])
+    return {
+        "service": "docker-admin",
+        "job_id": job_id,
+        "container": name,
+        "status": "started",
+        "request": meta,
+        "argv": argv,
+        "poll": f"/jobs/novelas/{job_id}",
+    }
+
+
+def _novelas_jobs(limit: int = 20) -> dict:
+    fmt = "{{.Names}}\t{{.State}}\t{{.Status}}\t{{.CreatedAt}}"
+    rc, out, err = _run([
+        DOCKER, "ps", "--all",
+        "--filter", "label=" + NOVELAS_LABEL,
+        "--format", fmt,
+    ])
+    if rc != 0:
+        raise AdminError(502, "job-list-failed", detail=err.strip()[:500])
+    items = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 4 or not JOB_NAME_RE.match(parts[0]):
+            continue
+        items.append({
+            "job_id": parts[0][len(NOVELAS_JOB_PREFIX):],
+            "state": parts[1],
+            "status": parts[2],
+            "created": parts[3],
+        })
+    return {"service": "docker-admin", "count": len(items), "jobs": items[:limit]}
+
+
+def _novelas_job(job_id: str) -> dict:
+    if not JOB_ID_RE.match(job_id or ""):
+        raise AdminError(400, "invalid-job-id")
+    name = NOVELAS_JOB_PREFIX + job_id
+    rc, out, err = _run([DOCKER, "inspect", name])
+    if rc != 0:
+        raise AdminError(404, "job-not-found", job_id=job_id)
+    try:
+        data = json.loads(out)[0]
+    except Exception:
+        raise AdminError(502, "job-inspect-unparseable", job_id=job_id)
+
+    state = data.get("State") or {}
+    started = state.get("StartedAt")
+    finished = state.get("FinishedAt")
+    payload = {
+        "service": "docker-admin",
+        "job_id": job_id,
+        "container": name,
+        "state": {
+            "status": state.get("Status"),
+            "running": state.get("Running"),
+            "exit_code": state.get("ExitCode"),
+            "started_at": started,
+            "finished_at": finished,
+        },
+        "result": None,
+        "logs": "",
+    }
+
+    # The pipeline mirrors its machine-readable result into a known path; copy
+    # it out of the (stopped) job container rather than parsing prose logs.
+    tmp = f"/tmp/novelas-{job_id}.json"
+    cp_rc, _, _ = _run(
+        [DOCKER, "cp", f"{name}:{NOVELAS_RESULT_DIR}/{job_id}.json", tmp], timeout=30
+    )
+    if cp_rc == 0 and os.path.isfile(tmp):
+        try:
+            with open(tmp, encoding="utf-8") as fh:
+                payload["result"] = json.load(fh)
+        except Exception:
+            payload["result"] = None
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    log_rc, log_out, log_err = _run([DOCKER, "logs", "--tail", "40", name], timeout=30)
+    if log_rc == 0:
+        text = (log_out + log_err).strip()
+        payload["logs"] = text[-8000:]
+    return payload
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "docker-admin/" + VERSION
 
@@ -512,6 +743,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, _list_volumes())
             if len(parts) == 2 and parts[0] == "volumes":
                 return self._send(200, _inspect_volume(parts[1]))
+            if path == "/jobs/novelas":
+                return self._send(200, _novelas_jobs())
+            if len(parts) == 3 and parts[0] == "jobs" and parts[1] == "novelas":
+                return self._send(200, _novelas_job(parts[2]))
             return self._send(404, {"status": "error", "error": "not-found", "path": path})
         except AdminError as e:
             return self._send(e.status, {"status": "error", "error": e.message, **e.extra})
@@ -544,6 +779,8 @@ class Handler(BaseHTTPRequestHandler):
                 service = body.get("service")
                 service = str(service).strip() if service else None
                 return self._send(200, _compose_up(project, service))
+            if path == "/jobs/novelas":
+                return self._send(202, _novelas_start(body))
             return self._send(404, {"status": "error", "error": "not-found", "path": path})
         except AdminError as e:
             return self._send(e.status, {"status": "error", "error": e.message, **e.extra})
