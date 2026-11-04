@@ -1,8 +1,8 @@
 name: kavita
 services:
   kavita:
-    # Upstream `latest` (Kavita v0.8.9.1) pinned by manifest digest per repo convention.
-    image: jvmilazz0/kavita@sha256:1f2acae7466d022f037ea09f7989eb7c487f916b881174c7a6de33dbfa8acb39
+    # Upstream stable (Kavita v0.9.1) pinned by manifest digest per repo convention.
+    image: jvmilazz0/kavita@sha256:31181a32f0dda73cae68721867028a7253d57881b58bea5754cd9e578e75421a
     container_name: kavita
     restart: unless-stopped
     environment:

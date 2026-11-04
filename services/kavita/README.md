@@ -8,8 +8,11 @@ Comics/manga/ebook library and serving layer for mobile/offline reading.
 
 ## Runtime
 - Container(s): `kavita`
-- Image: `jvmilazz0/kavita@sha256:1f2acae7466d022f037ea09f7989eb7c487f916b881174c7a6de33dbfa8acb39` (Kavita v0.8.9.1, pinned by digest)
+- Image: `jvmilazz0/kavita@sha256:31181a32f0dda73cae68721867028a7253d57881b58bea5754cd9e578e75421a` (Kavita v0.9.1.4, pinned by digest)
 - Compose: `services/kavita/compose.yaml`
+- 2026-10-30: upgraded from v0.8.9.1 to v0.9.1.4 to fix the EPUB series
+  scanner bug that collapsed new series into the first series. The Novelas
+  library now ingests all 916 EPUBs as 723 series.
 - Former source of truth: CasaOS `kavita (stale; live uses /hive/library/Kavita)`
 
 ## Storage

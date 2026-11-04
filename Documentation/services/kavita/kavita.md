@@ -19,7 +19,10 @@
 ## Operational Notes
 - Phase 10.75 imported compose into the repository without changing bind mounts or storage locations.
 - Future Phase 11 may migrate config to `/mnt/monarch/appdata` using `scripts/migration/services.conf`.
-- Image pinned by digest `jvmilazz0/kavita@sha256:1f2acae…` (Kavita v0.8.9.1); `latest` no longer used.
+- Image pinned by digest `jvmilazz0/kavita@sha256:31181a3…` (Kavita v0.9.1.4); `latest` no longer used.
+- Upgraded from v0.8.9.1 on 2026-10-30 to fix an EPUB scanner bug that assigned
+  every new series to the first series. The Novelas library ingests all 916
+  EPUBs as 723 series.
 - Kavita mounts Uchiyomi's media root read-only and indexes it as the `Uchiyomi`
   library (see ADR-0018):
   - Host `/hive/comics/uchiyomi` → container `/uchiyomi` **ro**.
