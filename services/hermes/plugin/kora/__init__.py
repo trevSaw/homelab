@@ -220,8 +220,11 @@ DIAGNOSTICS_DIRECTIVE = (
     "op=overview (unhealthy/restarting/crashed containers, docker disk usage, free space), "
     "op=host (load, memory, uptime, filesystem and inode usage), op=container (name=...; restarts, "
     "OOM flag, health output, ports, mounts, findings), op=logs (name=..., pattern=literal text, "
-    "tail=N; substring only, never a regex), op=ports (port=...), op=compose (project=...). Quote "
-    "the actual numbers you saw (free GB, used %, exit code, finding text) instead of guessing."
+    "tail=N; substring only, never a regex), op=ports (port=...), op=compose (project=...). "
+    "For any disk, memory, CPU-load or uptime question use op=host, NOT the terminal: df/free "
+    "inside Hermes describe this container's overlay filesystem, not the host volumes, so they "
+    "report the wrong disk (e.g. '91% used' for a pool that is actually 55% used). Quote the "
+    "actual numbers you saw (free GB, used %, exit code, finding text) instead of guessing."
 )
 
 
