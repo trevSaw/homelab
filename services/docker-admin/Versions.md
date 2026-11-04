@@ -2,13 +2,21 @@
 
 | Component | Image / Tag | Notes |
 | --- | --- | --- |
-| docker-admin | `homelab/docker-admin:1.2.0` | Locally built (`Dockerfile`); stdlib-only whitelist HTTP server, Novelas job endpoint, read-only diagnostics |
+| docker-admin | `homelab/docker-admin:1.3.0` | Locally built (`Dockerfile`); stdlib-only whitelist HTTP server, Novelas job endpoint, read-only diagnostics, act layer |
 | Base image | `python:3.12-slim` | Pinned major/minor (build pulls latest patch) |
 | Docker CLI | host `/usr/bin/docker` | Bind-mounted read-only at runtime (`v29.5.3`) |
 | docker compose plugin | host `/usr/libexec/docker/cli-plugins/docker-compose` | Bind-mounted read-only at runtime (`v5.1.4`) |
-| Image ID | `sha256:2b7accec964f2e1da143a95ebfd43360ff193cc21e3dbf6e16b376b3bd53f4db` | Rebuild on `app.py` change |
+| Image ID | `sha256:ab4f59d9f448563d74c8e861d70225f47a6346a779fe67e0279dcd4517bfca13` | Rebuild on `app.py` change |
 
 ## Changes
+
+### 1.3.0 — 2026-11-04
+
+- Act layer: `POST /containers/<name>/start`, `/stop` (timeout 1-120s, default
+  20), and `POST /jobs/novelas/<job-id>/cancel`. All verified against the
+  resulting state; all refuse the control plane.
+- Cancelling a job leaves the inbox batch in place rather than archiving or
+  deleting it.
 
 ### 1.2.0 — 2026-11-04
 

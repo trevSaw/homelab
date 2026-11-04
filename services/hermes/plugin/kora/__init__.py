@@ -71,7 +71,8 @@ DOCKER_ADMIN_READ_TOOLS = {
     "kora.docker_compose_validate",
 }
 DOCKER_ADMIN_WRITE_TOOLS = {
-    "kora.docker_restart", "kora.docker_compose_up", "kora.novelas_job_start",
+    "kora.docker_restart", "kora.docker_start", "kora.docker_stop",
+    "kora.docker_compose_up", "kora.novelas_job_start", "kora.novelas_job_cancel",
 }
 DOCKER_ADMIN_TOOLS = DOCKER_ADMIN_READ_TOOLS | DOCKER_ADMIN_WRITE_TOOLS
 
@@ -194,7 +195,7 @@ DOCKER_ADMIN_DIRECTIVE = (
     "LIVE DOCKER ADMINISTRATION (Phase 3): use the narrow docker-admin tools. READ: "
     "kora.docker_list, kora.docker_inspect, kora.docker_logs, kora.docker_health, "
     "kora.docker_image, kora.docker_networks, kora.docker_volumes. WRITE (narrow, explicit): "
-    "kora.docker_restart (one container), "
+    "kora.docker_restart, kora.docker_start, kora.docker_stop (one container each), "
     "kora.docker_compose_validate, kora.docker_compose_up (recreate/deploy a canonical project; "
     "requires confirm=true). RULES: (1) read-only except restart and compose validate/up \u2014 NO "
     "delete/remove/prune/exec/build/pull or arbitrary docker; never claim or attempt them. (2) "
@@ -222,8 +223,9 @@ DIAGNOSTICS_DIRECTIVE = (
 
 # Phase 2.5/3 — approvals are the human's, not the model's.
 APPROVAL_DIRECTIVE = (
-    "APPROVALS: kora.docker_restart, kora.docker_compose_up and real "
-    "kora.novelas_job_start runs are escalated to the human approval prompt (once / session / "
+    "APPROVALS: every state-changing tool (kora.docker_restart, kora.docker_start, "
+    "kora.docker_stop, kora.docker_compose_up, kora.novelas_job_start on a real run, and "
+    "kora.novelas_job_cancel) is escalated to the human approval prompt (once / session / "
     "always / deny, fail-closed on timeout). The answer comes from the user, never from you: do "
     "not retry a denied action, do not rephrase it to slip past a block, and do not claim an "
     "action happened when the gate blocked or timed out. Do NOT ask for confirmation in prose "
@@ -749,6 +751,47 @@ def handler_docker_compose_up(args, **kw):
         "POST", "/compose/up", body, timeout=300.0), sort_keys=True)
 
 
+def handler_docker_start(args, **kw):
+    name = str((args or {}).get("name", "")).strip()
+    if not _DOCKER_NAME_RE.match(name):
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "invalid-or-missing-name"}, sort_keys=True)
+    body = {"confirm": bool((args or {}).get("confirm", False))}
+    return json.dumps(_docker_admin_request(
+        "POST", "/containers/" + quote(name, safe="") + "/start", body), sort_keys=True)
+
+
+def handler_docker_stop(args, **kw):
+    name = str((args or {}).get("name", "")).strip()
+    if not _DOCKER_NAME_RE.match(name):
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "invalid-or-missing-name"}, sort_keys=True)
+    body = {"confirm": bool((args or {}).get("confirm", False))}
+    timeout = (args or {}).get("timeout")
+    if timeout is not None:
+        try:
+            timeout = int(timeout)
+        except (TypeError, ValueError):
+            return json.dumps({"service": "docker-admin", "status": "error",
+                               "error": "invalid-timeout"}, sort_keys=True)
+        if not 1 <= timeout <= 120:
+            return json.dumps({"service": "docker-admin", "status": "error",
+                               "error": "invalid-timeout", "allowed": "1-120"}, sort_keys=True)
+        body["timeout"] = timeout
+    return json.dumps(_docker_admin_request(
+        "POST", "/containers/" + quote(name, safe="") + "/stop", body), sort_keys=True)
+
+
+def handler_novelas_job_cancel(args, **kw):
+    job_id = str((args or {}).get("job_id", "")).strip()
+    if not re.fullmatch(r"[a-f0-9]{12}", job_id):
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "invalid-or-missing-job-id"}, sort_keys=True)
+    body = {"confirm": bool((args or {}).get("confirm", False))}
+    return json.dumps(_docker_admin_request(
+        "POST", "/jobs/novelas/" + quote(job_id, safe="") + "/cancel", body), sort_keys=True)
+
+
 def handler_novelas_job_start(args, **kw):
     """Start one Novelas pipeline job (fixed argv on the docker-admin side)."""
     args = args or {}
@@ -886,7 +929,8 @@ def pre_llm_call(**kw) -> str:
 # human answers). The gate is resolved by Hermes, not by the model: a
 # prompt-injected KORA cannot approve its own action.
 APPROVAL_REQUIRED_TOOLS = {
-    "kora.docker_restart", "kora.docker_compose_up", "kora.novelas_job_start",
+    "kora.docker_restart", "kora.docker_start", "kora.docker_stop",
+    "kora.docker_compose_up", "kora.novelas_job_start", "kora.novelas_job_cancel",
 }
 
 
@@ -901,8 +945,11 @@ def _hook_args(kw):
 
 
 def _approval_target(tool_name: str, targs: dict) -> str:
-    if tool_name == "kora.docker_restart":
-        return "restart container '%s'" % targs.get("name")
+    if tool_name in ("kora.docker_restart", "kora.docker_start", "kora.docker_stop"):
+        verb = tool_name.split(".", 1)[-1].replace("docker_", "")
+        return "%s container '%s'" % (verb, targs.get("name"))
+    if tool_name == "kora.novelas_job_cancel":
+        return "cancel Novelas job '%s'" % targs.get("job_id")
     if tool_name == "kora.docker_compose_up":
         service = targs.get("service")
         target = "deploy compose project '%s'" % targs.get("project")
@@ -916,8 +963,8 @@ def _approval_target(tool_name: str, targs: dict) -> str:
 def _approval_rule_key(tool_name: str, targs: dict) -> str:
     """Grain for an '[a]lways' answer: one tool plus one concrete target."""
     raw = str(
-        targs.get("name") or targs.get("project") or targs.get("batch")
-        or targs.get("preset") or "default"
+        targs.get("name") or targs.get("job_id") or targs.get("project")
+        or targs.get("batch") or targs.get("preset") or "default"
     )
     safe = re.sub(r"[^A-Za-z0-9_.-]", "-", raw)[:64]
     return "%s:%s" % (tool_name.split(".", 1)[-1], safe)
@@ -1257,6 +1304,32 @@ def register(ctx) -> None:
                                                      "ignore_case": {"type": "boolean"}},
                                       "required": ["op"]}},
                       handler_diagnostics, description="Read-only diagnostics (overview/host/container/logs/ports/compose).")
+
+    ctx.register_tool("kora.docker_start", "kora",
+                      {"name": "kora.docker_start",
+                       "description": "CONTROLLED WRITE: start one stopped container, then verify it is running. Requires confirm=true and human approval. Control-plane targets (hermes, docker-admin) are refused.",
+                       "parameters": {"type": "object",
+                                      "properties": {"name": {"type": "string"},
+                                                     "confirm": {"type": "boolean"}},
+                                      "required": ["name", "confirm"]}},
+                      handler_docker_start, description="Start one container (controlled write).")
+    ctx.register_tool("kora.docker_stop", "kora",
+                      {"name": "kora.docker_stop",
+                       "description": "CONTROLLED WRITE: stop one container and verify the resulting state. Requires confirm=true and human approval. Optional timeout 1-120 seconds (default 20). Control-plane targets (hermes, docker-admin) are refused.",
+                       "parameters": {"type": "object",
+                                      "properties": {"name": {"type": "string"},
+                                                     "timeout": {"type": "integer"},
+                                                     "confirm": {"type": "boolean"}},
+                                      "required": ["name", "confirm"]}},
+                      handler_docker_stop, description="Stop one container (controlled write).")
+    ctx.register_tool("kora.novelas_job_cancel", "kora",
+                      {"name": "kora.novelas_job_cancel",
+                       "description": "CONTROLLED WRITE: stop a running Novelas job. The batch stays in the Nextcloud inbox and a partially imported book may need review. Requires confirm=true and human approval.",
+                       "parameters": {"type": "object",
+                                      "properties": {"job_id": {"type": "string"},
+                                                     "confirm": {"type": "boolean"}},
+                                      "required": ["job_id", "confirm"]}},
+                      handler_novelas_job_cancel, description="Cancel a running Novelas job (controlled write).")
 
     ctx.register_tool("kora.novelas_job_start", "kora",
                       {"name": "kora.novelas_job_start",

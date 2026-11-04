@@ -127,6 +127,20 @@ def test_governance_blocks_destructive_and_unconfirmed_writes():
     assert real["action"] == "approve"
     assert real["rule_key"] == "novelas_job_start:wife-x"
 
+    # Phase 4 act layer: start/stop/cancel are writes and also need a human.
+    for tool, args, expect in (
+        ("kora.docker_start", {"name": "lazylibrarian", "confirm": True}, "start container 'lazylibrarian'"),
+        ("kora.docker_stop", {"name": "lazylibrarian", "confirm": True}, "stop container 'lazylibrarian'"),
+        ("kora.novelas_job_cancel", {"job_id": "0123456789ab", "confirm": True}, "cancel Novelas job '0123456789ab'"),
+    ):
+        gate = plugin.pre_tool_call(tool_name=tool, tool_args=args, session_id="t")
+        assert gate["action"] == "approve", tool
+        assert gate["message"] == expect, (tool, gate)
+    # ...but not without confirm=true.
+    assert plugin.pre_tool_call(
+        tool_name="kora.docker_stop", tool_args={"name": "lazylibrarian"}, session_id="t"
+    )["action"] == "block"
+
 
 class _RecordingContext:
     def __init__(self):

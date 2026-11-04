@@ -23,7 +23,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: homelab/docker-admin:1.2.0
+    image: homelab/docker-admin:1.3.0
     container_name: docker-admin
     hostname: docker-admin
     restart: unless-stopped

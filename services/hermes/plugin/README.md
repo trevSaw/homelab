@@ -55,5 +55,7 @@ python3 -m pytest services/hermes/plugin/kora/tests -q
   `kora.novelas_job_start` runs to Hermes' approval prompt (once / session /
   always / deny, fail-closed, 10-minute window). See
   `Architecture/decisions/ADR-0019-KORA-Approval-Gated-Administration.md`.
+* Phase 4 (act layer) — `kora.docker_start`, `kora.docker_stop` and
+  `kora.novelas_job_cancel`, all behind the same approval gate.
 
 See `Documentation/Phase3/KORA_Controlled_Administration.md`.

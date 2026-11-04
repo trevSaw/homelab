@@ -54,6 +54,9 @@ All endpoints require `Authorization: Bearer $DOCKER_ADMIN_TOKEN` except
 | GET | `/networks` · `/networks/<name>` | Network list / inspect | read |
 | GET | `/volumes` · `/volumes/<name>` | Volume list / inspect | read |
 | POST | `/containers/<name>/restart` | Restart one container, then verify | **write** |
+| POST | `/containers/<name>/start` | Start one stopped container, then verify | **write** |
+| POST | `/containers/<name>/stop` | Stop one container (`timeout` 1-120s), then verify | **write** |
+| POST | `/jobs/novelas/<job-id>/cancel` | Stop a running Novelas job | **write** |
 | POST | `/compose/validate` | `docker compose config --quiet` for one project | read |
 | POST | `/compose/up` | `docker compose up -d --no-build` for one project (recreate/deploy), then report | **write** |
 | POST | `/jobs/novelas` | Start one Novelas pipeline job (fixed argv, fixed mounts) | **write** |
@@ -103,6 +106,23 @@ on `GET /jobs/novelas/<job-id>`, so callers read structured counts rather than
 prose. Exited job containers are pruned by count (25 newest kept); the only
 `docker rm` in the helper targets container names matching
 `novelas-job-[a-f0-9]{12}`.
+
+### Act layer (Phase 4)
+
+Beyond restart, the helper can start and stop one container, and cancel a running
+Novelas job. Same rules as restart: fixed argv, `confirm: true`, no wildcards, and
+the control plane (`hermes`, `docker-admin`) is refused.
+
+- `start` / `stop` verify the resulting state before answering. A stop reports the
+  exit code Docker returned (`137` means SIGKILL after the timeout elapsed).
+- `cancel` only acts on a job container that is running, and says so plainly when
+  it is not. A cancelled run leaves its batch in the Nextcloud inbox, so nothing
+  is silently lost; a partially imported book may need review.
+- Removing containers is still not exposed. Job containers are pruned by count,
+  and only names matching `novelas-job-[a-f0-9]{12}`.
+
+Every one of these, plus `restart` and `compose up`, is escalated by KORA to the
+human approval gate (ADR-0019) before it is called.
 
 ### Completion notifier (optional)
 

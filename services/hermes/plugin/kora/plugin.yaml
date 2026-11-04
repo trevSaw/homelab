@@ -4,7 +4,7 @@
 # Uses ONLY supported Hermes extension points: PluginContext.register_hook /
 # register_tool. No Hermes source is modified (no fork).
 name: kora
-version: 0.5.7
+version: 0.5.8
 description: >
   KORA structural governance plugin. Performs KORA classification, strategy
   selection, governance/refusal, tool authorization, knowledge retrieval (real
@@ -19,7 +19,8 @@ description: >
   fact. Phase 23 adds the Novelas fanfic pipeline as one fixed-argv job
   operation (EPUB -> Calibre/Kavita and/or PDF -> Nextcloud). Phase 2 adds
   read-only diagnostics (overview/host/container/logs/ports/compose) and a human
-  approval gate for every state-changing tool. Phase 6
+  approval gate for every state-changing tool, plus container start/stop and
+  Novelas job cancel (Phase 4). Phase 6
   adds controlled read/write access to the canonical homelab
   repository (and the Obsidian vault within it) at /home/fatherfrank/projects/homelab.
 kind: standalone
@@ -51,6 +52,9 @@ provides_tools:
   - kora.docker_restart
   - kora.docker_compose_validate
   - kora.docker_compose_up
+  - kora.docker_start
+  - kora.docker_stop
+  - kora.novelas_job_cancel
   - kora.diagnostics
   - kora.novelas_job_start
   - kora.novelas_job_status

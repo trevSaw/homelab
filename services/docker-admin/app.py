@@ -25,6 +25,9 @@ Exposed (all require ``Authorization: Bearer <token>`` except ``/healthz``):
   POST /containers/<name>/restart    {"confirm": true}
   POST /compose/validate             {"project": "...", "service": "..." (optional)}
   POST /compose/up                   {"project": "...", "service": "..." (optional), "confirm": true}
+  POST /containers/<name>/start      {"confirm": true}
+  POST /containers/<name>/stop       {"confirm": true, "timeout": 20}
+  POST /jobs/novelas/<job-id>/cancel {"confirm": true}
   POST /jobs/novelas                 {"mode": "1|2|3", "batch": "...", "preset": "...",
                                       "library": "...", "filter_user": "...",
                                       "dry_run": false, "confirm": true}
@@ -53,7 +56,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 PORT = int(os.environ.get("DOCKER_ADMIN_PORT", "8765"))
 REPO = os.environ.get("DOCKER_ADMIN_REPO", "/repo")
@@ -488,6 +491,85 @@ def _restart_container(name: str) -> dict:
     result["state_after"] = (after or {}).get("state")
     result["started_at_after"] = (after or {}).get("state", {}).get("started_at")
     return result
+
+
+def _container_lifecycle(name: str, action: str, timeout: int = 20) -> dict:
+    """Start or stop one container, then verify the resulting state."""
+    _valid_container_name(name)
+    if name in DENY_RESTART:
+        raise AdminError(403, "lifecycle-target-denied", target=name,
+                         reason="control-plane/self target is not manageable through this helper")
+    argv = [DOCKER, action]
+    if action == "stop":
+        argv += ["--time", str(timeout)]
+    argv.append(name)
+    before = _inspect_container(name)["container"]
+    rc, out, err = _run(argv, timeout=CMD_TIMEOUT)
+    expected = "running" if action == "start" else "exited"
+    deadline = time.time() + 30
+    after = None
+    while time.time() < deadline:
+        try:
+            after = _inspect_container(name)["container"]
+        except AdminError:
+            after = None
+        status = (after or {}).get("state", {}).get("status")
+        if status == expected:
+            break
+        if action == "stop" and status in ("exited", "created", "dead"):
+            break
+        time.sleep(2)
+    state_after = (after or {}).get("state") or {}
+    return {
+        "service": "docker-admin",
+        "action": action,
+        "target": name,
+        "issued": True,
+        "exit_code": rc,
+        "ok": rc == 0 and state_after.get("status") in (expected, "created", "dead"),
+        "output": (out + err).strip()[:500],
+        "state_before": before.get("state"),
+        "state_after": state_after,
+    }
+
+
+def _novelas_cancel(job_id: str) -> dict:
+    """Stop a running Novelas job container. The inbox batch is left in place."""
+    if not JOB_ID_RE.match(job_id or ""):
+        raise AdminError(400, "invalid-job-id")
+    name = NOVELAS_JOB_PREFIX + job_id
+    current = _novelas_job(job_id)  # 404 when the container does not exist
+    state = current["state"]
+    if not state.get("running"):
+        return {
+            "service": "docker-admin",
+            "job_id": job_id,
+            "cancelled": False,
+            "reason": "job is not running",
+            "state": state,
+        }
+    rc, out, err = _run([DOCKER, "stop", "--time", "20", name], timeout=CMD_TIMEOUT)
+    deadline = time.time() + 30
+    after = None
+    while time.time() < deadline:
+        try:
+            after = _novelas_job(job_id)
+        except AdminError:
+            after = None
+        if after and not after["state"].get("running"):
+            break
+        time.sleep(2)
+    after_state = (after or {}).get("state") or {}
+    return {
+        "service": "docker-admin",
+        "job_id": job_id,
+        "cancelled": bool(rc == 0 and not after_state.get("running")),
+        "exit_code": rc,
+        "output": (out + err).strip()[:500],
+        "state": after_state,
+        "note": "a cancelled run leaves its batch in the Nextcloud inbox; "
+                "a partially imported book may need manual review",
+    }
 
 
 def _novelas_argv(body: dict):
@@ -1172,10 +1254,25 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._body()
             parts = [p for p in path.split("/") if p]
-            if len(parts) == 3 and parts[0] == "containers" and parts[2] == "restart":
+            if len(parts) == 3 and parts[0] == "containers" and parts[2] in ("restart", "start", "stop"):
                 if body.get("confirm") is not True:
                     raise AdminError(400, "confirmation-required")
-                return self._send(200, _restart_container(parts[1]))
+                action = parts[2]
+                if action == "restart":
+                    return self._send(200, _restart_container(parts[1]))
+                timeout = body.get("timeout", 20)
+                try:
+                    timeout = int(timeout)
+                except (TypeError, ValueError):
+                    raise AdminError(400, "invalid-timeout")
+                if not 1 <= timeout <= 120:
+                    raise AdminError(400, "invalid-timeout", allowed="1-120")
+                return self._send(200, _container_lifecycle(parts[1], action, timeout))
+            if (len(parts) == 4 and parts[0] == "jobs" and parts[1] == "novelas"
+                    and parts[3] == "cancel"):
+                if body.get("confirm") is not True:
+                    raise AdminError(400, "confirmation-required")
+                return self._send(200, _novelas_cancel(parts[2]))
             if path == "/compose/validate":
                 project = str(body.get("project", "")).strip()
                 if not project:

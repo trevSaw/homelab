@@ -5,7 +5,7 @@ Narrow, token-authenticated Docker administration helper for KORA/Hermes
 
 ## Overview
 - Purpose: let KORA inspect live Docker state and perform controlled
-  restart/recreate/deploy **without** giving Hermes the Docker socket.
+  restart/start/stop/recreate/deploy **without** giving Hermes the Docker socket.
 - Category: AI / Administration Boundary
 - Current lifecycle state: Production
 - Importance level: High
@@ -21,7 +21,7 @@ Narrow, token-authenticated Docker administration helper for KORA/Hermes
 
 ## Runtime Information
 - Container name: `docker-admin`
-- Image: `homelab/docker-admin:1.2.0` (built from `Dockerfile`, `python:3.12-slim`)
+- Image: `homelab/docker-admin:1.3.0` (built from `Dockerfile`, `python:3.12-slim`)
 - User: `1000:1000` (repo owner, reads `/repo` 0600 `.env` for Compose) + group `999` (host `docker` gid)
 - Ports: none published (`8765` on internal `kora-admin` network only)
 - Networks: `kora-admin` (internal)

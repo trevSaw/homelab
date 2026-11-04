@@ -203,3 +203,25 @@ def test_exit_hints(mod):
     assert "SIGTERM" in mod._exit_hint(143)
     assert mod._exit_hint(0) == "exited cleanly"
     assert mod._exit_hint(None) == "not exited"
+
+
+# --- Act layer (Phase 4) --------------------------------------------------- #
+
+def test_lifecycle_refuses_control_plane(mod):
+    for target in ("hermes", "docker-admin"):
+        for action in ("start", "stop"):
+            with pytest.raises(mod.AdminError) as err:
+                mod._container_lifecycle(target, action, 20)
+            assert err.value.status == 403
+
+
+def test_lifecycle_validates_name_before_docker(mod):
+    with pytest.raises(mod.AdminError) as err:
+        mod._container_lifecycle("--help", "stop", 20)
+    assert err.value.status == 400
+
+
+def test_novelas_cancel_validates_job_id(mod):
+    for bad in ("", "abc", "0123456789AB", "../x", "0123456789ab;ls"):
+        with pytest.raises(mod.AdminError):
+            mod._novelas_cancel(bad)
