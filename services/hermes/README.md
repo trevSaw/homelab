@@ -30,7 +30,7 @@ KORA Runtime**; the old standalone runtime was retired 2026-08-11.
 ```text
 Open WebUI → Hermes (api_server :8642, model "KORA") → KORA HEAD AGENT
    ├── default model: Ollama gpt-oss:20b-cloud (general work)
-   ├── heavy coding: KORA → delegate_task → Hermes child → OpenCode Go (deepseek-v4-flash)
+   ├── heavy coding: KORA → delegate_task → Hermes child → OpenCode Go (deepseek-v4.1-flash)
    ├── Honcho (native provider) / Chroma / Graphify
    └── MCP / Tools (Hermes tool runtime) + skills + sanitized workspace
 ```
@@ -40,10 +40,27 @@ Open WebUI → Hermes (api_server :8642, model "KORA") → KORA HEAD AGENT
 | Runtime | Hermes **v0.21.4** (2026.9.21, digest-pinned) |
 | KORA | Hermes Agent — plugin at `/opt/data/plugins/kora` |
 | Primary chat path | **Yes** — Open WebUI → Hermes → KORA → Ollama (`gpt-oss:20b-cloud`) |
-| Heavy coding model | Hermes delegation → OpenCode Go (`deepseek-v4-flash`); key `OPENCODE_GO_API_KEY` in `services/hermes/.env` |
+| Heavy coding model | Hermes delegation → OpenCode Go (`deepseek-v4.1-flash`); key `OPENCODE_GO_API_KEY` in `services/hermes/.env` |
 | Workspace | Canonical **documentation** dirs mounted rw (Phase 6: `Documentation/`, `Architecture/decisions/`, `Validation/`, `Services/`); legacy clone `/opt/data/homelab-workspace` deprecated |
 | Memory | Hermes native honcho provider (workspace `kora`, peer `user`) |
 | KORA identity | Presented as **KORA** (API_SERVER_MODEL_NAME=KORA) |
+
+### Model policy
+
+| Model | Verdict | Notes |
+| --- | --- | --- |
+| `gpt-oss:20b-cloud` (Ollama) | default | general conversation, KORA's own turns |
+| `deepseek-v4.1-flash` (OpenCode Go) | **allowed** | delegation / heavy coding; verified 2026-11-04 |
+| `deepseek-v4-pro` (OpenCode Go) | **never use** | operator policy — do not configure it, do not add it as a fallback |
+
+- A stale model ID fails as `400 Upstream request failed: Model is unavailable`,
+  which surfaces to the user as "OpenCode Go rejected this request as malformed".
+  Verify against `GET https://opencode.ai/zen/go/v1/models` before changing IDs.
+- The Go API requires an `x-opencode-session` header (Hermes ≥ v0.21.1 sends it);
+  a bare `curl` without it returns `MissingSessionID` and proves nothing about
+  model availability.
+- Changing `delegation.model` requires a Hermes restart and is recorded here, not
+  only in the live `/opt/data/config.yaml`.
 
 ## Notes
 
@@ -323,7 +340,7 @@ not a custom agent, bridge, webhook worker, or second runtime:
 ```text
 Discord ─┐
          ├─▶ Hermes Gateway ─▶ KORA ─▶ Hermes Agent ─┬─ Ollama (gpt-oss:20b-cloud)
-Open WebUI┘                                           ├─ OpenCode Go (deepseek-v4-flash)
+Open WebUI┘                                           ├─ OpenCode Go (deepseek-v4.1-flash)
                                                       ├─ MCPs / skills / delegation
                                                       └─ docker-admin / qBittorrent tools
 ```

@@ -104,3 +104,16 @@ permission fix during migration.
 - Task Bridge removal (when Go path validated): stop/remove the container,
   delete `services/taskbridge/`, remove `mcp_servers.taskbridge` +
   `taskbridge` from `platform_toolsets.api_server`, retire Phase 20 docs/ADR.
+## Amendment (2026-11-04)
+
+- The delegation model ID is **`deepseek-v4.1-flash`**. The ID used when this ADR
+  was written (`deepseek-v4-flash`) was removed upstream; delegations failed with
+  `HTTP 400 Upstream request failed: Model is unavailable`, surfaced to users as
+  "OpenCode Go rejected this request as malformed". Only the ID changed — the
+  provider, base URL and approval model are unchanged.
+- **`deepseek-v4-pro` must never be used** as the delegation model, a fallback, or
+  an override. Operator policy; recorded in `services/hermes/README.md`
+  ("Model policy").
+- Verify a model exists before wiring it:
+  `GET https://opencode.ai/zen/go/v1/models` with `OPENCODE_GO_API_KEY`
+  (the chat endpoint additionally needs `x-opencode-session`).
