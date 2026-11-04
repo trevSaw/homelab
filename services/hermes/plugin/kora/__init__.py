@@ -232,6 +232,8 @@ APPROVAL_DIRECTIVE = (
     "first: state in one line what you are about to do, then call the tool and let the approval "
     "prompt be the confirmation. Asking twice makes the user answer two questions for one action. "
     "Read-only calls (kora.diagnostics, compose validate, Novelas dry runs) need no approval. "
+    "Never delegate a state-changing tool: subagents have no approval prompt, so any write "
+    "attempted there is blocked. Call those tools yourself. "
     "AFTER A DENIAL OR TIMEOUT: report it in ONE line ('blocked by the approval gate, nothing "
     "changed'), then stop. Do not ask the user again in the same turn, do not re-offer the same "
     "action, and do not suggest a different route to the same outcome unless the user asks."
@@ -960,6 +962,17 @@ def _approval_target(tool_name: str, targs: dict) -> str:
     return tool_name
 
 
+def _is_subagent_context(kw) -> bool:
+    """Children run with task ids like 'sa-0-1a2b3c4d' / 'subagent-2-...'.
+
+    A subagent has no approval prompt, so a write there can only fail closed.
+    Blocking it early keeps the failure legible and pushes the action back to
+    the head agent, which does have a human channel.
+    """
+    task_id = str(kw.get("task_id", "") or "")
+    return task_id.startswith(("sa-", "subagent-"))
+
+
 def _approval_rule_key(tool_name: str, targs: dict) -> str:
     """Grain for an '[a]lways' answer: one tool plus one concrete target."""
     raw = str(
@@ -987,6 +1000,12 @@ def pre_tool_call(**kw):
         return {"action": "block",
                 "message": "KORA policy: destructive operations are not exposed."}
     # Phase 3: lifecycle writes need confirm=true AND a human approval.
+    if tool_name in DOCKER_ADMIN_WRITE_TOOLS and _is_subagent_context(kw):
+        xp.record_tool(session_id, tool_name, "blocked", "write attempted from a subagent")
+        return {"action": "block",
+                "message": ("KORA policy: state-changing tools cannot run inside a subagent "
+                            "(a subagent has no approval prompt). Re-issue '%s' yourself as the "
+                            "head agent." % tool_name)}
     if tool_name in DOCKER_ADMIN_WRITE_TOOLS:
         targs = _hook_args(kw)
         # A Novelas dry run changes nothing, so it is a read.

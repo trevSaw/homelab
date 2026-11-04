@@ -141,6 +141,27 @@ def test_governance_blocks_destructive_and_unconfirmed_writes():
         tool_name="kora.docker_stop", tool_args={"name": "lazylibrarian"}, session_id="t"
     )["action"] == "block"
 
+    # A subagent has no approval channel, so a write there is blocked outright.
+    for child_id in ("sa-0-1a2b3c4d", "subagent-2-1a2b3c4d"):
+        child = plugin.pre_tool_call(
+            tool_name="kora.docker_stop",
+            tool_args={"name": "lazylibrarian", "confirm": True},
+            session_id="t",
+            task_id=child_id,
+        )
+        assert child["action"] == "block", child_id
+        assert "subagent" in child["message"]
+        # Reads are still fine in a child.
+        assert plugin.pre_tool_call(
+            tool_name="kora.diagnostics", tool_args={"op": "overview"},
+            session_id="t", task_id=child_id,
+        ) is None
+    # The head agent (empty or 'default' task id) still reaches the gate.
+    assert plugin.pre_tool_call(
+        tool_name="kora.docker_stop", tool_args={"name": "lazylibrarian", "confirm": True},
+        session_id="t", task_id="default",
+    )["action"] == "approve"
+
 
 class _RecordingContext:
     def __init__(self):

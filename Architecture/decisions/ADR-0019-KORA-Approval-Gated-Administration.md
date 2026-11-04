@@ -118,6 +118,11 @@ the plugin's `pre_tool_call` hook, and the gate is fail-closed.
   Backup written before the change (`config.yaml.bak-approvals-<timestamp>`).
 - Deploy: copy `__init__.py` + `plugin.yaml` into `/opt/data/plugins/kora/`,
   `hermes plugins doctor kora`, restart Hermes, verify the tool count.
+- Subagents cannot approve: Hermes children run with task ids `sa-…` /
+  `subagent-…` and have no approval prompt, so `pre_tool_call` blocks every
+  state-changing tool there and tells the child to re-issue it from the head
+  agent. Without this, a delegated write fails closed with a confusing
+  "asking the user for approval" message that reaches no human.
 - Verify end to end by asking KORA to restart a service and choosing **Deny**:
   the container's start time must not change and Hermes must log the block.
 - Rollback: restore the `*.bak-approvals-*` plugin copy and `config.yaml`
