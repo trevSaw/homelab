@@ -199,3 +199,14 @@ def test_intended_tools_are_registered_and_delegation_path_is_present():
     assert "kora.docker_list" in context
     assert "delegate_task" in context
     assert "OpenCode Go" in context
+
+
+def test_bare_df_is_blocked_but_path_df_is_not():
+    for command in ("df -h", "df", "df -h; free -h", "sudo df -h", "df -hT && echo ok"):
+        result = plugin.pre_tool_call(
+            tool_name="terminal", tool_args={"command": command}, session_id="t")
+        assert result and result["action"] == "block", command
+        assert "op=host" in result["message"]
+    for command in ("df -h /opt/data", "free -h", "du -sh /opt/data", "docker ps"):
+        assert plugin.pre_tool_call(
+            tool_name="terminal", tool_args={"command": command}, session_id="t") is None, command

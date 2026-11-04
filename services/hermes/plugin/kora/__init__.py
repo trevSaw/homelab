@@ -969,6 +969,25 @@ def _approval_target(tool_name: str, targs: dict) -> str:
     return tool_name
 
 
+def _bare_df(command: str) -> bool:
+    """True when a shell segment runs ``df`` with no path operand.
+
+    Inside Hermes that always reports the container overlay, which is not the
+    host's storage. ``df <path>`` on a bind mount is meaningful and allowed.
+    """
+    for segment in re.split(r"[;&|]+", command or ""):
+        tokens = segment.strip().split()
+        if not tokens or tokens[0] == "#":
+            continue
+        if tokens[0] == "sudo":
+            tokens = tokens[1:]
+        if not tokens or tokens[0] != "df":
+            continue
+        if not [t for t in tokens[1:] if not t.startswith("-")]:
+            return True
+    return False
+
+
 def _is_subagent_context(kw) -> bool:
     """Children run with task ids like 'sa-0-1a2b3c4d' / 'subagent-2-...'.
 
@@ -1007,6 +1026,12 @@ def pre_tool_call(**kw):
         return {"action": "block",
                 "message": "KORA policy: destructive operations are not exposed."}
     # Phase 3: lifecycle writes need confirm=true AND a human approval.
+    if tool_name == "terminal" and _bare_df(str(_hook_args(kw).get("command", ""))):
+        xp.record_tool(session_id, tool_name, "blocked", "bare df reports the container view")
+        return {"action": "block",
+                "message": ("KORA policy: a bare 'df' reports this container's overlay filesystem, "
+                            "not the host's storage, so its numbers are wrong. Call kora.diagnostics "
+                            "with op=host for /hive, /ssd, /mnt, memory and load.")}
     if tool_name in DOCKER_ADMIN_WRITE_TOOLS and _is_subagent_context(kw):
         xp.record_tool(session_id, tool_name, "blocked", "write attempted from a subagent")
         return {"action": "block",
