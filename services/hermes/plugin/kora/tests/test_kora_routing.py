@@ -88,16 +88,44 @@ def test_governance_blocks_destructive_and_unconfirmed_writes():
     )
     assert blocked["action"] == "block"
 
-    assert plugin.pre_tool_call(
+    # A confirmed write is not executed: it is escalated to the human gate.
+    approval = plugin.pre_tool_call(
         tool_name="kora.docker_restart",
         tool_args={"name": "sonarr", "confirm": True},
         session_id="t",
-    ) is None
+    )
+    assert approval["action"] == "approve"
+    assert "sonarr" in approval["message"]
+    assert approval["rule_key"] == "docker_restart:sonarr"
+
+    # Read-only calls never prompt.
     assert plugin.pre_tool_call(
         tool_name="kora.docker_logs",
         tool_args={"name": "sonarr"},
         session_id="t",
     ) is None
+    assert plugin.pre_tool_call(
+        tool_name="kora.diagnostics", tool_args={"op": "overview"}, session_id="t"
+    ) is None
+    assert plugin.pre_tool_call(
+        tool_name="kora.docker_compose_validate", tool_args={"project": "sonarr"},
+        session_id="t",
+    ) is None
+
+    # A Novelas dry run changes nothing, so it needs no human approval.
+    assert plugin.pre_tool_call(
+        tool_name="kora.novelas_job_start",
+        tool_args={"mode": "3", "batch": "wife-x", "dry_run": True},
+        session_id="t",
+    ) is None
+    # A real Novelas run does.
+    real = plugin.pre_tool_call(
+        tool_name="kora.novelas_job_start",
+        tool_args={"mode": "3", "batch": "wife-x", "confirm": True},
+        session_id="t",
+    )
+    assert real["action"] == "approve"
+    assert real["rule_key"] == "novelas_job_start:wife-x"
 
 
 class _RecordingContext:

@@ -89,7 +89,9 @@ Then run for real (add `--yes` to skip the CLI prompt):
 ```
 
 KORA tool equivalent: `kora.novelas_job_start` with `mode`, `batch`,
-`dry_run`, then again with `confirm: true`.
+`dry_run`, then again with `confirm: true`. A real run then waits for the user's
+approval prompt in Discord (once / session / always / deny, 10-minute window);
+a dry run does not. Never treat a timeout or a denial as a start.
 
 A typical 15-book run takes 3–20 minutes depending on mode (Kavita scan plus PDF
 conversion). It runs as a job; poll `kora.novelas_job_status` rather than

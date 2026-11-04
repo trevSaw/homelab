@@ -67,10 +67,11 @@ DOCKER_ADMIN_READ_TOOLS = {
     "kora.docker_list", "kora.docker_inspect", "kora.docker_logs",
     "kora.docker_health", "kora.docker_image", "kora.docker_networks",
     "kora.docker_volumes", "kora.novelas_job_status", "kora.diagnostics",
+    # Read-only despite being a POST: `docker compose config -q` resolves a file.
+    "kora.docker_compose_validate",
 }
 DOCKER_ADMIN_WRITE_TOOLS = {
-    "kora.docker_restart", "kora.docker_compose_validate", "kora.docker_compose_up",
-    "kora.novelas_job_start",
+    "kora.docker_restart", "kora.docker_compose_up", "kora.novelas_job_start",
 }
 DOCKER_ADMIN_TOOLS = DOCKER_ADMIN_READ_TOOLS | DOCKER_ADMIN_WRITE_TOOLS
 
@@ -216,6 +217,18 @@ DIAGNOSTICS_DIRECTIVE = (
     "OOM flag, health output, ports, mounts, findings), op=logs (name=..., pattern=literal text, "
     "tail=N; substring only, never a regex), op=ports (port=...), op=compose (project=...). Quote "
     "the actual numbers you saw (free GB, used %, exit code, finding text) instead of guessing."
+)
+
+
+# Phase 2.5/3 — approvals are the human's, not the model's.
+APPROVAL_DIRECTIVE = (
+    "APPROVALS: kora.docker_restart, kora.docker_compose_up and real "
+    "kora.novelas_job_start runs are escalated to the human approval prompt (once / session / "
+    "always / deny, fail-closed on timeout). The answer comes from the user, never from you: do "
+    "not retry a denied action, do not rephrase it to slip past a block, and do not claim an "
+    "action happened when the gate blocked or timed out. Say plainly what you are asking to do "
+    "and why before the prompt appears. Read-only calls (kora.diagnostics, compose validate, "
+    "Novelas dry runs) need no approval."
 )
 
 NOVELAS_DIRECTIVE = (
@@ -861,7 +874,49 @@ def pre_llm_call(**kw) -> str:
     lead = (contract + "\n\n") if plan else ""
     tail = ("\n\n" + contract) if plan else ""
     mid = (RESEARCH_EVIDENCE_PROTOCOL + "\n\n") if plan else ""
-    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
+    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
+
+
+# Phase 2.5/3 — human approval. These tools change running state, so KORA
+# escalates them to Hermes' approval gate (Discord prompt; fail-closed when no
+# human answers). The gate is resolved by Hermes, not by the model: a
+# prompt-injected KORA cannot approve its own action.
+APPROVAL_REQUIRED_TOOLS = {
+    "kora.docker_restart", "kora.docker_compose_up", "kora.novelas_job_start",
+}
+
+
+def _hook_args(kw):
+    raw = kw.get("tool_args") or kw.get("args") or kw.get("arguments") or {}
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            raw = {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _approval_target(tool_name: str, targs: dict) -> str:
+    if tool_name == "kora.docker_restart":
+        return "restart container '%s'" % targs.get("name")
+    if tool_name == "kora.docker_compose_up":
+        service = targs.get("service")
+        target = "deploy compose project '%s'" % targs.get("project")
+        return target + (" service '%s'" % service if service else "")
+    if tool_name == "kora.novelas_job_start":
+        batch = targs.get("batch") or targs.get("preset") or "(no batch)"
+        return "start Novelas mode %s batch '%s'" % (targs.get("mode"), batch)
+    return tool_name
+
+
+def _approval_rule_key(tool_name: str, targs: dict) -> str:
+    """Grain for an '[a]lways' answer: one tool plus one concrete target."""
+    raw = str(
+        targs.get("name") or targs.get("project") or targs.get("batch")
+        or targs.get("preset") or "default"
+    )
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "-", raw)[:64]
+    return "%s:%s" % (tool_name.split(".", 1)[-1], safe)
 
 
 def pre_tool_call(**kw):
@@ -880,18 +935,24 @@ def pre_tool_call(**kw):
         xp.record_tool(session_id, tool_name, "blocked", "destructive capability not exposed")
         return {"action": "block",
                 "message": "KORA policy: destructive operations are not exposed."}
-    # Phase 3: lifecycle writes require an explicit confirm=true argument.
+    # Phase 3: lifecycle writes need confirm=true AND a human approval.
     if tool_name in DOCKER_ADMIN_WRITE_TOOLS:
-        targs = kw.get("tool_args") or kw.get("args") or kw.get("arguments") or {}
-        if isinstance(targs, str):
-            try:
-                targs = json.loads(targs)
-            except Exception:  # noqa: BLE001
-                targs = {}
-        if not (isinstance(targs, dict) and targs.get("confirm") is True):
-            xp.record_tool(session_id, tool_name, "blocked", "write requires confirm=true")
-            return {"action": "block",
-                    "message": "KORA policy: '%s' is a write operation and requires confirm=true." % tool_name}
+        targs = _hook_args(kw)
+        # A Novelas dry run changes nothing, so it is a read.
+        read_only_call = tool_name == "kora.novelas_job_start" and targs.get("dry_run") is True
+        if not read_only_call:
+            if targs.get("confirm") is not True:
+                xp.record_tool(session_id, tool_name, "blocked", "write requires confirm=true")
+                return {"action": "block",
+                        "message": "KORA policy: '%s' is a write operation and requires confirm=true." % tool_name}
+            if tool_name in APPROVAL_REQUIRED_TOOLS:
+                target = _approval_target(tool_name, targs)
+                xp.record_tool(session_id, tool_name, "approval-requested", target)
+                return {
+                    "action": "approve",
+                    "message": target,
+                    "rule_key": _approval_rule_key(tool_name, targs),
+                }
     xp.record_tool(session_id, tool_name, "allowed", "KORA authorized")
     return None
 

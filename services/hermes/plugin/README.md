@@ -48,5 +48,12 @@ python3 -m pytest services/hermes/plugin/kora/tests -q
 * Phase 2 — read-only live qBittorrent tools (`kora.qbit_*`, `QBIT_DIRECTIVE`).
 * Phase 3 — controlled Docker administration (`kora.docker_*`,
   `DOCKER_ADMIN_DIRECTIVE`, `services/docker-admin/`).
+* Phase 2 (KORA admin) — read-only diagnostics (`kora.diagnostics`,
+  `DIAGNOSTICS_DIRECTIVE`) and the Novelas job tools (`kora.novelas_*`).
+* Phase 2.5 — human approval gate: `pre_tool_call` escalates
+  `kora.docker_restart`, `kora.docker_compose_up` and real
+  `kora.novelas_job_start` runs to Hermes' approval prompt (once / session /
+  always / deny, fail-closed, 10-minute window). See
+  `Architecture/decisions/ADR-0019-KORA-Approval-Gated-Administration.md`.
 
 See `Documentation/Phase3/KORA_Controlled_Administration.md`.
