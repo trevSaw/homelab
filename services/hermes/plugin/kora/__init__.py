@@ -203,8 +203,12 @@ DOCKER_ADMIN_DIRECTIVE = (
     "before deploying; after any write VERIFY the resulting state before reporting success. (4) "
     "Failure is not absence: on status 'error' report uncertainty; never say a container does not "
     "exist because inspect failed. (5) The helper refuses restart/deploy of the control plane "
-    "(hermes, docker-admin) \u2014 report that honestly. (6) The canonical repo is the configuration "
-    "source of truth; running state is evidence only."
+    "(hermes, docker-admin) \u2014 report that honestly. (6) NEVER use the terminal tool to find "
+    "Docker: Hermes has no Docker socket and no dockerd, so 'docker ps', 'systemctl status docker', "
+    "'ps -ef | grep dockerd' and reading docker.sock cannot see host containers and only waste the "
+    "user's turn. For any Docker question call kora.docker_* or kora.diagnostics directly, once or "
+    "twice; do not explore first. (7) The canonical repo is the configuration source of truth; "
+    "running state is evidence only."
 )
 
 # Phase 23 — Novelas fanfic pipeline as ONE named job operation. KORA picks a
