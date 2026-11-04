@@ -226,9 +226,10 @@ APPROVAL_DIRECTIVE = (
     "kora.novelas_job_start runs are escalated to the human approval prompt (once / session / "
     "always / deny, fail-closed on timeout). The answer comes from the user, never from you: do "
     "not retry a denied action, do not rephrase it to slip past a block, and do not claim an "
-    "action happened when the gate blocked or timed out. Say plainly what you are asking to do "
-    "and why before the prompt appears. Read-only calls (kora.diagnostics, compose validate, "
-    "Novelas dry runs) need no approval."
+    "action happened when the gate blocked or timed out. Do NOT ask for confirmation in prose "
+    "first: state in one line what you are about to do, then call the tool and let the approval "
+    "prompt be the confirmation. Asking twice makes the user answer two questions for one action. "
+    "Read-only calls (kora.diagnostics, compose validate, Novelas dry runs) need no approval."
 )
 
 NOVELAS_DIRECTIVE = (
