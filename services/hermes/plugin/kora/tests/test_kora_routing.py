@@ -381,3 +381,17 @@ def test_plan_request_still_gets_the_evidence_warning():
     out = plugin.transform_llm_output(
         response_text="```yaml\nimage: nginx:1.27\n```", session_id=sid)
     assert "KORA evidence check" in out
+
+
+def test_audit_tool_is_read_only_and_registered():
+    assert plugin.pre_tool_call(
+        tool_name="kora.audit", tool_args={"op": "compose"}, session_id="t") is None
+    ctx = _RecordingContext()
+    plugin.register(ctx)
+    assert "kora.audit" in ctx.tools
+    context = plugin.pre_llm_call(
+        user_message="audit compose projects against running containers",
+        turn_id="audit-test", session_id="audit-test", model="test-model")
+    assert "AUDIT (read-only)" in context
+    assert "kora.audit" in context
+    assert "never write or execute a script" in plugin.TOOL_ROUTING_DIRECTIVE

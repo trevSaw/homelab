@@ -4,7 +4,7 @@
 # Uses ONLY supported Hermes extension points: PluginContext.register_hook /
 # register_tool. No Hermes source is modified (no fork).
 name: kora
-version: 0.6.3
+version: 0.6.6
 description: >
   KORA structural governance plugin. Performs KORA classification, strategy
   selection, governance/refusal, tool authorization, knowledge retrieval (real
@@ -26,6 +26,7 @@ description: >
   v0.6.0 adds kora.compose: a filename-allowlisted Compose/.env.example read
   projection (ADR-0021) and approval-gated write/restore/rename under
   services/ only (ADR-0022); .env, source, scripts and .git stay inaccessible.
+  v0.6.4 adds kora.audit op=compose, a one-call read-only drift audit.
 kind: standalone
 provides_hooks:
   - on_session_start
@@ -56,6 +57,7 @@ provides_tools:
   - kora.docker_compose_validate
   - kora.docker_compose_up
   - kora.compose
+  - kora.audit
   - kora.docker_start
   - kora.docker_stop
   - kora.novelas_job_cancel

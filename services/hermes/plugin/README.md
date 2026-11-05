@@ -75,7 +75,12 @@ enforces the filename allowlist, rejects symlinks and hard-linked
 `.env.example` files, refuses control-plane projects, and never returns `.env`.
 Backups live in `services/<project>/.kora-backups/` (gitignored).
 
-Total: 29 tools, 5 hooks.
+`kora.audit op=compose` is the read-only drift audit: one call compares every
+project's declared services with its actual containers and returns
+missing/extra/not-running/unhealthy findings. It exists so the model never
+writes a 49-project loop or a scratch script.
+
+Total: 30 tools, 5 hooks.
 
 ## Phase history
 
@@ -110,5 +115,12 @@ Total: 29 tools, 5 hooks.
 * Phase 6.3 (evidence guard) — a verbatim `kora.compose` read/list no longer
   triggers the four-section plan warning; the warning remains for actual
   plan/proposal requests.
+* Phase 6.4 (audit) — `kora.audit op=compose` is one read-only drift call
+  (ADR-0021 amendment). The 49-project loop/script path is forbidden by
+  directive.
+* Phase 6.5 (audit reporting) — quote `summary.headline` exactly; remediation
+  uses KORA tools only, never shell `docker`/`docker compose` commands.
+* Phase 6.6 (audit report) — the server returns `report_text` (headline + only
+  drift rows); the model returns it verbatim, so it cannot truncate or regroup.
 
 See `Documentation/Phase3/KORA_Controlled_Administration.md`.

@@ -78,10 +78,12 @@ DOCKER_ADMIN_WRITE_TOOLS = {
 # pre_tool_call by op; reads are automatic. The docker-admin side enforces the
 # filename allowlist and never returns .env or any other service file.
 COMPOSE_TOOL = "kora.compose"
+AUDIT_TOOL = "kora.audit"
 COMPOSE_READ_OPS = {"list", "read"}
 COMPOSE_WRITE_OPS = {"write", "restore", "rename"}
 COMPOSE_FILE_ALLOWLIST = {"compose.yaml", "compose.yml", "docker-compose.yml", ".env.example"}
-DOCKER_ADMIN_TOOLS = DOCKER_ADMIN_READ_TOOLS | DOCKER_ADMIN_WRITE_TOOLS | {COMPOSE_TOOL}
+DOCKER_ADMIN_TOOLS = (DOCKER_ADMIN_READ_TOOLS | DOCKER_ADMIN_WRITE_TOOLS
+                      | {COMPOSE_TOOL, AUDIT_TOOL})
 
 
 def _docker_admin_token() -> str:
@@ -243,8 +245,24 @@ COMPOSE_DIRECTIVE = (
 TOOL_ROUTING_DIRECTIVE = (
     "TOOL ROUTING: if the request concerns Compose projects or Compose/.env.example files, "
     "your FIRST action is kora.compose: op=list to list projects, op=read to read one file. "
-    "Never use search_files, read_file or terminal for Compose; those paths are not mounted. "
-    "If a tool call is blocked with a STOP message, follow the kora.compose action it names."
+    "For a drift audit use kora.audit op=compose once; never write or execute a script, and "
+    "never loop kora.compose/kora.diagnostics over every project. Never use search_files, "
+    "read_file or terminal for Compose; those paths are not mounted. If a tool call is blocked "
+    "with a STOP message, follow the action it names."
+)
+
+AUDIT_DIRECTIVE = (
+    "AUDIT (read-only): when the user asks to compare Compose projects with running containers, "
+    "or to report drift, call kora.audit op=compose ONCE. Do not write a script, do not run "
+    "subprocess/docker ps, and do not iterate kora.compose or kora.diagnostics over all "
+    "projects. Return report_text VERBATIM as the first part of your answer; do not truncate "
+    "it, regroup projects, invent percentages or recompute ratios. It already contains only "
+    "projects with findings. For remediation, use "
+    "only kora tools: kora.docker_logs/kora.docker_inspect to diagnose, kora.docker_restart or "
+    "kora.docker_start for one container, and kora.docker_compose_up for a project (approval "
+    "required). NEVER tell the user to run docker, docker compose, docker pull, docker logs or "
+    "a shell restart: Hermes has no Docker socket. If an image is missing, say image pulling is "
+    "not exposed and the operator must do it on the host."
 )
 
 # Phase 23 — Novelas fanfic pipeline as ONE named job operation. KORA picks a
@@ -855,6 +873,17 @@ def handler_compose(args, **kw):
         timeout=60.0), sort_keys=True)
 
 
+def handler_audit(args, **kw):
+    """ADR-0021 amendment: one read-only Compose-vs-running audit call."""
+    op = str((args or {}).get("op", "compose")).strip().lower()
+    if op != "compose":
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "invalid-op", "allowed": ["compose"]},
+                          sort_keys=True)
+    return json.dumps(_docker_admin_request("GET", "/audit/compose", timeout=180.0),
+                      sort_keys=True)
+
+
 def handler_docker_start(args, **kw):
     name = str((args or {}).get("name", "")).strip()
     if not _DOCKER_NAME_RE.match(name):
@@ -1027,7 +1056,7 @@ def pre_llm_call(**kw) -> str:
     lead = (contract + "\n\n") if plan else ""
     tail = ("\n\n" + contract) if plan else ""
     mid = (RESEARCH_EVIDENCE_PROTOCOL + "\n\n") if plan else ""
-    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + COMPOSE_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + "\n\n" + TOOL_ROUTING_DIRECTIVE + tail
+    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + COMPOSE_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + AUDIT_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + "\n\n" + TOOL_ROUTING_DIRECTIVE + tail
 
 
 # Phase 2.5/3 — human approval. These tools change running state, so KORA
@@ -1632,6 +1661,18 @@ def register(ctx) -> None:
                                           "confirm": {"type": "boolean"}},
                                       "required": ["op"]}},
                       handler_compose, description="Sanitized Compose read/authoring (ADR-0021/0022).")
+    ctx.register_tool("kora.audit", "kora",
+                      {"name": "kora.audit",
+                       "description": ("READ-ONLY drift audit: compare every canonical Compose "
+                                       "project with its running containers in one call. Returns "
+                                       "summary plus per-project missing/extra/not-running/"
+                                       "unhealthy findings. Use op=compose. Do not write scripts "
+                                       "or loop kora.compose/kora.diagnostics."),
+                       "parameters": {"type": "object",
+                                      "properties": {"op": {"type": "string",
+                                                             "enum": ["compose"]}},
+                                      "required": ["op"]}},
+                      handler_audit, description="Read-only Compose drift audit (one call).")
 
     ctx.register_tool("kora.diagnostics", "kora",
                       {"name": "kora.diagnostics",
