@@ -244,3 +244,87 @@ def test_unsearchable_roots_are_blocked():
         assert plugin.pre_tool_call(
             tool_name="terminal", tool_args={"command": command}, session_id="t"
         ) is None, command
+
+
+# --- ADR-0021/0022 Compose read/write split ------------------------------- #
+
+def test_compose_read_ops_are_ungated_and_allowlisted():
+    assert plugin.pre_tool_call(
+        tool_name="kora.compose", tool_args={"op": "list"}, session_id="t") is None
+    assert plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "read", "project": "kavita", "file": "compose.yaml"},
+        session_id="t") is None
+    assert plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "read", "project": "kavita", "file": ".env.example"},
+        session_id="t") is None
+    blocked = plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "read", "project": "kavita", "file": ".env"},
+        session_id="t")
+    assert blocked["action"] == "block"
+
+
+def test_compose_writes_require_confirm_and_human_approval():
+    blocked = plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "write", "project": "kavita", "file": "compose.yaml",
+                   "content": "services: {}\n"},
+        session_id="t")
+    assert blocked["action"] == "block"
+
+    gate = plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "write", "project": "kavita", "file": "compose.yaml",
+                   "content": "services: {}\n", "confirm": True},
+        session_id="t")
+    assert gate["action"] == "approve"
+    assert "kavita" in gate["message"] and "compose.yaml" in gate["message"]
+    assert gate["rule_key"] == "compose_write:kavita"
+
+    restore = plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "restore", "project": "kavita", "file": "compose.yaml",
+                   "backup": "compose.yaml.bak-20261105120000-abcd", "confirm": True},
+        session_id="t")
+    assert restore["action"] == "approve"
+    assert restore["rule_key"] == "compose_restore:kavita"
+
+    rename = plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "rename", "project": "kavita", "new_name": "kavita-new",
+                   "confirm": True},
+        session_id="t")
+    assert rename["action"] == "approve"
+    assert "kavita-new" in rename["message"]
+    assert rename["rule_key"] == "compose_rename:kavita"
+
+
+def test_compose_write_is_blocked_in_subagent_and_rejects_bad_inputs():
+    child = plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "write", "project": "kavita", "file": "compose.yaml",
+                   "content": "services: {}\n", "confirm": True},
+        session_id="t", task_id="sa-0-1a2b3c4d")
+    assert child["action"] == "block"
+    assert "subagent" in child["message"]
+
+    for args in (
+        {"op": "write", "project": "kavita", "file": ".env", "content": "X=1\n", "confirm": True},
+        {"op": "rename", "project": "kavita", "new_name": "../etc", "confirm": True},
+        {"op": "nope", "project": "kavita"},
+    ):
+        assert plugin.pre_tool_call(
+            tool_name="kora.compose", tool_args=args, session_id="t")["action"] == "block"
+
+
+def test_compose_tool_registered_and_directive_present():
+    ctx = _RecordingContext()
+    plugin.register(ctx)
+    assert "kora.compose" in ctx.tools
+    context = plugin.pre_llm_call(
+        user_message="list the compose projects",
+        turn_id="compose-test", session_id="compose-test", model="test-model")
+    assert "COMPOSE AUTHORING" in context
+    assert "kora.compose" in context

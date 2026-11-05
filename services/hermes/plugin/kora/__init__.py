@@ -74,7 +74,14 @@ DOCKER_ADMIN_WRITE_TOOLS = {
     "kora.docker_restart", "kora.docker_start", "kora.docker_stop",
     "kora.docker_compose_up", "kora.novelas_job_start", "kora.novelas_job_cancel",
 }
-DOCKER_ADMIN_TOOLS = DOCKER_ADMIN_READ_TOOLS | DOCKER_ADMIN_WRITE_TOOLS
+# ADR-0021/0022 — one tool, mixed read/write operations. Writes are gated in
+# pre_tool_call by op; reads are automatic. The docker-admin side enforces the
+# filename allowlist and never returns .env or any other service file.
+COMPOSE_TOOL = "kora.compose"
+COMPOSE_READ_OPS = {"list", "read"}
+COMPOSE_WRITE_OPS = {"write", "restore", "rename"}
+COMPOSE_FILE_ALLOWLIST = {"compose.yaml", "compose.yml", "docker-compose.yml", ".env.example"}
+DOCKER_ADMIN_TOOLS = DOCKER_ADMIN_READ_TOOLS | DOCKER_ADMIN_WRITE_TOOLS | {COMPOSE_TOOL}
 
 
 def _docker_admin_token() -> str:
@@ -214,6 +221,22 @@ DOCKER_ADMIN_DIRECTIVE = (
     "running state is evidence only."
 )
 
+# ADR-0021/0022 — sanitized Compose read projection + approval-gated authoring.
+# KORA reads only Compose files and .env.example under services/<project>/.
+# It never reads .env, source, scripts, .git, Personal or unrelated config.
+COMPOSE_DIRECTIVE = (
+    "COMPOSE AUTHORING (ADR-0021/0022): use kora.compose for canonical Compose files. "
+    "READ (ungated): op=list; op=read with project and file. Allowed files are only "
+    "compose.yaml, compose.yml, docker-compose.yml and .env.example under services/<project>/. "
+    "WRITE (human approval, confirm=true): op=write (content), op=restore (backup), op=rename "
+    "(new_name). Never write .env or real secrets into .env.example. Before a write, state the "
+    "project and file and what changes; after it, read back the returned diff and backup name, "
+    "validate with kora.docker_compose_validate, deploy with kora.docker_compose_up, then verify "
+    "the resulting containers. To roll back, call kora.compose op=restore with the backup name. "
+    "No delete/remove/prune/exec exists. The repository is the source of truth; running state is "
+    "evidence only. Do NOT use terminal or generic file writes for Compose files."
+)
+
 # Phase 23 — Novelas fanfic pipeline as ONE named job operation. KORA picks a
 # mode and an inbox batch; docker-admin builds the fixed argv, mounts and image.
 
@@ -234,7 +257,8 @@ DIAGNOSTICS_DIRECTIVE = (
 # Phase 2.5/3 — approvals are the human's, not the model's.
 APPROVAL_DIRECTIVE = (
     "APPROVALS: every state-changing tool (kora.docker_restart, kora.docker_start, "
-    "kora.docker_stop, kora.docker_compose_up, kora.novelas_job_start on a real run, and "
+    "kora.docker_stop, kora.docker_compose_up, kora.compose op=write|restore|rename, "
+    "kora.novelas_job_start on a real run, and "
     "kora.novelas_job_cancel) is escalated to the human approval prompt (once / session / "
     "always / deny, fail-closed on timeout). The answer comes from the user, never from you: do "
     "not retry a denied action, do not rephrase it to slip past a block, and do not claim an "
@@ -763,6 +787,64 @@ def handler_docker_compose_up(args, **kw):
         "POST", "/compose/up", body, timeout=300.0), sort_keys=True)
 
 
+def _compose_file_arg(args) -> str:
+    return str((args or {}).get("file", "")).strip()
+
+
+def handler_compose(args, **kw):
+    """ADR-0021/0022: sanitized Compose read + approval-gated authoring."""
+    a = args or {}
+    op = str(a.get("op", "")).strip().lower()
+    if op not in COMPOSE_READ_OPS | COMPOSE_WRITE_OPS:
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "invalid-op",
+                           "allowed": sorted(COMPOSE_READ_OPS | COMPOSE_WRITE_OPS)},
+                          sort_keys=True)
+    if op == "list":
+        return json.dumps(_docker_admin_request("GET", "/repo/services"), sort_keys=True)
+
+    project = str(a.get("project", "")).strip()
+    if not _DOCKER_NAME_RE.match(project):
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "invalid-or-missing-project"}, sort_keys=True)
+    file = _compose_file_arg(a)
+    if op in ("read", "write", "restore") and file not in COMPOSE_FILE_ALLOWLIST:
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "file-not-allowed", "file": file,
+                           "allowed": sorted(COMPOSE_FILE_ALLOWLIST)}, sort_keys=True)
+    base_path = "/repo/service/%s/%s" % (quote(project, safe=""), quote(file, safe=""))
+
+    if op == "read":
+        return json.dumps(_docker_admin_request("GET", base_path), sort_keys=True)
+    if op == "write":
+        content = a.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return json.dumps({"service": "docker-admin", "status": "error",
+                               "error": "content-required"}, sort_keys=True)
+        return json.dumps(_docker_admin_request(
+            "POST", base_path,
+            {"content": content, "confirm": bool(a.get("confirm", False))},
+            timeout=120.0), sort_keys=True)
+    if op == "restore":
+        backup = str(a.get("backup", "")).strip()
+        if not backup:
+            return json.dumps({"service": "docker-admin", "status": "error",
+                               "error": "backup-required"}, sort_keys=True)
+        return json.dumps(_docker_admin_request(
+            "POST", base_path + "/restore",
+            {"backup": backup, "confirm": bool(a.get("confirm", False))},
+            timeout=120.0), sort_keys=True)
+    # rename
+    new_name = str(a.get("new_name", "")).strip()
+    if not _DOCKER_NAME_RE.match(new_name):
+        return json.dumps({"service": "docker-admin", "status": "error",
+                           "error": "invalid-or-missing-new-name"}, sort_keys=True)
+    return json.dumps(_docker_admin_request(
+        "POST", "/repo/project/%s/rename" % quote(project, safe=""),
+        {"new_name": new_name, "confirm": bool(a.get("confirm", False))},
+        timeout=60.0), sort_keys=True)
+
+
 def handler_docker_start(args, **kw):
     name = str((args or {}).get("name", "")).strip()
     if not _DOCKER_NAME_RE.match(name):
@@ -935,7 +1017,7 @@ def pre_llm_call(**kw) -> str:
     lead = (contract + "\n\n") if plan else ""
     tail = ("\n\n" + contract) if plan else ""
     mid = (RESEARCH_EVIDENCE_PROTOCOL + "\n\n") if plan else ""
-    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
+    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + COMPOSE_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
 
 
 # Phase 2.5/3 — human approval. These tools change running state, so KORA
@@ -959,6 +1041,17 @@ def _hook_args(kw):
 
 
 def _approval_target(tool_name: str, targs: dict) -> str:
+    if tool_name == COMPOSE_TOOL:
+        op = str(targs.get("op", "")).lower()
+        project = targs.get("project")
+        if op == "write":
+            return "write compose file '%s' in project '%s'" % (targs.get("file"), project)
+        if op == "restore":
+            return "restore compose file '%s' in project '%s' from backup '%s'" % (
+                targs.get("file"), project, targs.get("backup"))
+        if op == "rename":
+            return "rename project '%s' to '%s'" % (project, targs.get("new_name"))
+        return "compose %s project '%s'" % (op, project)
     if tool_name in ("kora.docker_restart", "kora.docker_start", "kora.docker_stop"):
         verb = tool_name.split(".", 1)[-1].replace("docker_", "")
         return "%s container '%s'" % (verb, targs.get("name"))
@@ -1040,6 +1133,11 @@ def _is_subagent_context(kw) -> bool:
 
 def _approval_rule_key(tool_name: str, targs: dict) -> str:
     """Grain for an '[a]lways' answer: one tool plus one concrete target."""
+    if tool_name == COMPOSE_TOOL:
+        op = re.sub(r"[^a-z]", "", str(targs.get("op", "")).lower())[:16] or "op"
+        raw = str(targs.get("project") or "default")
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "-", raw)[:64]
+        return "compose_%s:%s" % (op, safe)
     raw = str(
         targs.get("name") or targs.get("job_id") or targs.get("project")
         or targs.get("batch") or targs.get("preset") or "default"
@@ -1064,6 +1162,67 @@ def pre_tool_call(**kw):
         xp.record_tool(session_id, tool_name, "blocked", "destructive capability not exposed")
         return {"action": "block",
                 "message": "KORA policy: destructive operations are not exposed."}
+    # ADR-0021/0022 — Compose reads are automatic; writes need confirm=true AND
+    # a human approval. The filename allowlist is checked here as well as in
+    # docker-admin so a malformed request never reaches the approval prompt.
+    if tool_name == COMPOSE_TOOL:
+        targs = _hook_args(kw)
+        op = str(targs.get("op", "")).strip().lower()
+        if op in COMPOSE_READ_OPS:
+            if op == "read" and _compose_file_arg(targs) not in COMPOSE_FILE_ALLOWLIST:
+                xp.record_tool(session_id, tool_name, "blocked", "file outside Compose allowlist")
+                return {"action": "block",
+                        "message": ("KORA policy: kora.compose op=read only accepts "
+                                    "compose.yaml, compose.yml, docker-compose.yml or .env.example "
+                                    "under services/<project>/.")}
+        elif op in COMPOSE_WRITE_OPS:
+            project = str(targs.get("project", "")).strip()
+            if not _DOCKER_NAME_RE.match(project):
+                xp.record_tool(session_id, tool_name, "blocked", "invalid or missing project")
+                return {"action": "block",
+                        "message": "KORA policy: kora.compose write operations need a valid project."}
+            if op != "rename" and _compose_file_arg(targs) not in COMPOSE_FILE_ALLOWLIST:
+                xp.record_tool(session_id, tool_name, "blocked", "file outside Compose allowlist")
+                return {"action": "block",
+                        "message": ("KORA policy: kora.compose only writes compose.yaml, "
+                                    "compose.yml, docker-compose.yml or .env.example under "
+                                    "services/<project>/. .env and source files are refused.")}
+            if op == "write" and not (
+                    isinstance(targs.get("content"), str) and targs.get("content", "").strip()):
+                xp.record_tool(session_id, tool_name, "blocked", "missing content")
+                return {"action": "block",
+                        "message": "KORA policy: kora.compose op=write needs non-empty content."}
+            if op == "restore" and not str(targs.get("backup", "")).strip():
+                xp.record_tool(session_id, tool_name, "blocked", "missing backup")
+                return {"action": "block",
+                        "message": "KORA policy: kora.compose op=restore needs a backup name."}
+            if op == "rename" and not _DOCKER_NAME_RE.match(
+                    str(targs.get("new_name", "")).strip()):
+                xp.record_tool(session_id, tool_name, "blocked", "invalid new project name")
+                return {"action": "block",
+                        "message": "KORA policy: kora.compose op=rename needs a valid new_name."}
+            if _is_subagent_context(kw):
+                xp.record_tool(session_id, tool_name, "blocked", "compose write attempted from a subagent")
+                return {"action": "block",
+                        "message": ("KORA policy: state-changing tools cannot run inside a subagent "
+                                    "(a subagent has no approval prompt). Re-issue kora.compose "
+                                    "yourself as the head agent.")}
+            if targs.get("confirm") is not True:
+                xp.record_tool(session_id, tool_name, "blocked", "compose write requires confirm=true")
+                return {"action": "block",
+                        "message": "KORA policy: '%s' op=%s is a write and requires confirm=true." % (
+                            tool_name, op)}
+            target = _approval_target(tool_name, targs)
+            xp.record_tool(session_id, tool_name, "approval-requested", target)
+            return {
+                "action": "approve",
+                "message": target,
+                "rule_key": _approval_rule_key(tool_name, targs),
+            }
+        else:
+            xp.record_tool(session_id, tool_name, "blocked", "invalid compose op")
+            return {"action": "block",
+                    "message": "KORA policy: kora.compose op must be list, read, write, restore or rename."}
     # Phase 3: lifecycle writes need confirm=true AND a human approval.
     if tool_name == "terminal":
         command = str(_hook_args(kw).get("command", ""))
@@ -1390,6 +1549,31 @@ def register(ctx) -> None:
                                                      "confirm": {"type": "boolean"}},
                                       "required": ["project", "confirm"]}},
                       handler_docker_compose_up, description="Deploy/recreate Compose service (controlled write).")
+
+    ctx.register_tool("kora.compose", "kora",
+                      {"name": "kora.compose",
+                       "description": ("Sanitized canonical Compose access (ADR-0021/0022). "
+                                       "READ (ungated): op=list; op=read (project, file). "
+                                       "WRITE (confirm=true + human approval): op=write (project, file, content), "
+                                       "op=restore (project, file, backup), op=rename (project, new_name). "
+                                       "Only compose.yaml, compose.yml, docker-compose.yml and .env.example "
+                                       "under services/<project>/ are visible or writable. .env, source, "
+                                       "scripts, .git and Personal are never exposed. Writes validate Compose, "
+                                       "keep a restorable backup and return a unified diff."),
+                       "parameters": {"type": "object",
+                                      "properties": {
+                                          "op": {"type": "string",
+                                                 "enum": ["list", "read", "write", "restore", "rename"]},
+                                          "project": {"type": "string"},
+                                          "file": {"type": "string",
+                                                   "enum": ["compose.yaml", "compose.yml",
+                                                            "docker-compose.yml", ".env.example"]},
+                                          "content": {"type": "string"},
+                                          "backup": {"type": "string"},
+                                          "new_name": {"type": "string"},
+                                          "confirm": {"type": "boolean"}},
+                                      "required": ["op"]}},
+                      handler_compose, description="Sanitized Compose read/authoring (ADR-0021/0022).")
 
     ctx.register_tool("kora.diagnostics", "kora",
                       {"name": "kora.diagnostics",

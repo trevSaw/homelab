@@ -52,8 +52,30 @@ hook blocks them outright and explains the alternative:
 | State-changing KORA tools inside a subagent (`task_id` `sa-…` / `subagent-…`) | A child has no approval prompt, so the write can only fail closed. Blocked, with "re-issue this yourself as the head agent". |
 | `terminal` running a bare `df` (no path operand) | Inside Hermes this reports the container overlay, not the host pools — it produced "91 % used" for a pool that was 55 % used. Blocked, pointing at `kora.diagnostics op=host`. |
 | `terminal` searching an unmounted root (`find /`, `find /opt/data`, `ls -R`/`grep -R` on the repo root) | Only four directories are mounted, so those searches can never find source and burn the turn. Blocked, pointing at the canonical path. |
+| `kora.compose` write/restore/rename inside a subagent | A child has no approval prompt, so the write can only fail closed. |
+| `kora.compose` on any file outside `compose.yaml`/`compose.yml`/`docker-compose.yml`/`.env.example` | The Compose projection is filename-selected; `.env`, source and scripts are not reachable. |
 
 `df <path>`, `free`, `du` and normal shell use are still allowed.
+
+## Compose read/authoring (ADR-0021/0022)
+
+One tool, `kora.compose`, covers both sides:
+
+| Op | Type | What it does |
+| --- | --- | --- |
+| `list` | read | List project dirs with a Compose file (names only) |
+| `read` | read | Raw Compose or `.env.example` text, 200 KB cap |
+| `write` | **write** | Validate -> backup -> atomic replace; returns diff + backup |
+| `restore` | **write** | Restore a named `.kora-backups/` backup, revalidate |
+| `rename` | **write** | Rename one project directory |
+
+Writes require `confirm=true` and the human approval gate
+(`compose_<op>:<project>`); they are blocked in subagents. The docker-admin side
+enforces the filename allowlist, rejects symlinks and hard-linked
+`.env.example` files, refuses control-plane projects, and never returns `.env`.
+Backups live in `services/<project>/.kora-backups/` (gitignored).
+
+Total: 29 tools, 5 hooks.
 
 ## Phase history
 
@@ -74,5 +96,9 @@ hook blocks them outright and explains the alternative:
   subagents are refused in `pre_tool_call`; the four mounted dirs and the repo
   root are stated in the runtime context. Operations runbook:
   `Documentation/runbooks/KORA_Operations.md`.
+* Phase 6 (Compose projection) — ADR-0021 sanitized read (`kora.compose`
+  `list`/`read`) and ADR-0022 approval-gated authoring (`write`/`restore`/
+  `rename`); filename allowlist in `docker-admin`, no broad `services/` mount in
+  Hermes.
 
 See `Documentation/Phase3/KORA_Controlled_Administration.md`.
