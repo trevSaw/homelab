@@ -42,6 +42,7 @@ This index lists all Architecture Decision Records (ADRs) stored in the reposito
 | --- | --- | --- |
 | [ADR‑0012 – KORA Controlled Docker Administration](./ADR-0012-KORA-Controlled-Docker-Administration.md) | Narrow `docker-admin` helper for live inspection + controlled restart/deploy; no socket in Hermes | Accepted (Phase 3) |
 | [ADR‑0019 – KORA Approval-Gated Administration](./ADR-0019-KORA-Approval-Gated-Administration.md) | State-changing KORA tools escalate to Hermes' human approval gate (once/session/always/deny, 10-min fail-closed); destructive verbs unexposed | Accepted (Phase 2, 2026-11-04) |
+| [ADR‑0020 – Capability Sourcing: Platform First](./ADR-0020-Capability-Sourcing-Platform-First.md) | Built-in Hermes tools / approved skills / approved MCPs first; custom code only as an approved, documented, tested exception | Accepted (2026-11-05) |
 
 ### KORA transports (Phase 4)
 

@@ -3,6 +3,10 @@
 How to ask KORA — the agent hosted by Hermes and reachable in Discord and Open
 WebUI — to inspect and operate the homelab, and what it is not allowed to do.
 
+Sourcing rule: before adding any capability, exhaust existing Hermes tools,
+approved skills and approved MCPs. New custom code needs a proposal, the
+operator's approval, and an ADR (see ADR-0020).
+
 Related: `Architecture/decisions/ADR-0012-KORA-Controlled-Docker-Administration.md`,
 `Architecture/decisions/ADR-0019-KORA-Approval-Gated-Administration.md`,
 `services/docker-admin/README.md`, `services/hermes/plugin/README.md`.
