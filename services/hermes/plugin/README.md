@@ -70,5 +70,9 @@ hook blocks them outright and explains the alternative:
   `Architecture/decisions/ADR-0019-KORA-Approval-Gated-Administration.md`.
 * Phase 4 (act layer) — `kora.docker_start`, `kora.docker_stop` and
   `kora.novelas_job_cancel`, all behind the same approval gate.
+* Phase 5 (hard guards) — bare `df`, searches of unmounted roots and writes from
+  subagents are refused in `pre_tool_call`; the four mounted dirs and the repo
+  root are stated in the runtime context. Operations runbook:
+  `Documentation/runbooks/KORA_Operations.md`.
 
 See `Documentation/Phase3/KORA_Controlled_Administration.md`.
