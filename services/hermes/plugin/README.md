@@ -100,5 +100,12 @@ Total: 29 tools, 5 hooks.
   `list`/`read`) and ADR-0022 approval-gated authoring (`write`/`restore`/
   `rename`); filename allowlist in `docker-admin`, no broad `services/` mount in
   Hermes.
+* Phase 6.1 (file-tool guard) — `read_file`/`search_files` on lower-case
+  `services/`, `scripts/` or `.git`, and `search_files` on the repo root or
+  other unmounted roots, are refused with a pointer to `kora.compose`. This
+  removes the wasted search attempts seen in the first Discord test.
+* Phase 6.2 (routing) — a final short `TOOL ROUTING` directive and an imperative
+  STOP/next-action block message, so a blocked search routes straight to
+  `kora.compose op=list` instead of stalling.
 
 See `Documentation/Phase3/KORA_Controlled_Administration.md`.

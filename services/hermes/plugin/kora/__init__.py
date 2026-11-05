@@ -234,7 +234,17 @@ COMPOSE_DIRECTIVE = (
     "validate with kora.docker_compose_validate, deploy with kora.docker_compose_up, then verify "
     "the resulting containers. To roll back, call kora.compose op=restore with the backup name. "
     "No delete/remove/prune/exec exists. The repository is the source of truth; running state is "
-    "evidence only. Do NOT use terminal or generic file writes for Compose files."
+    "evidence only. For Compose, call kora.compose op=list/read directly; do NOT use search_files, "
+    "read_file or terminal to find or read Compose files."
+)
+
+# Last, short routing rule: it sits closest to the user turn and prevents the
+# model from exploring the filesystem for Compose files it cannot see.
+TOOL_ROUTING_DIRECTIVE = (
+    "TOOL ROUTING: if the request concerns Compose projects or Compose/.env.example files, "
+    "your FIRST action is kora.compose: op=list to list projects, op=read to read one file. "
+    "Never use search_files, read_file or terminal for Compose; those paths are not mounted. "
+    "If a tool call is blocked with a STOP message, follow the kora.compose action it names."
 )
 
 # Phase 23 — Novelas fanfic pipeline as ONE named job operation. KORA picks a
@@ -1017,7 +1027,7 @@ def pre_llm_call(**kw) -> str:
     lead = (contract + "\n\n") if plan else ""
     tail = ("\n\n" + contract) if plan else ""
     mid = (RESEARCH_EVIDENCE_PROTOCOL + "\n\n") if plan else ""
-    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + COMPOSE_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + tail
+    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + COMPOSE_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + "\n\n" + TOOL_ROUTING_DIRECTIVE + tail
 
 
 # Phase 2.5/3 — human approval. These tools change running state, so KORA
@@ -1093,6 +1103,28 @@ UNSEARCHABLE_ROOTS = {
     "/", "/home", "/home/fatherfrank", "/home/fatherfrank/projects",
     "/home/fatherfrank/projects/homelab", "/opt/data",
 }
+# Lower-case repo paths that are deliberately not mounted in Hermes. Compose
+# files are read through kora.compose instead; source/scripts/.git are not
+# readable at all.
+UNMOUNTED_REPO_PATHS = (
+    "/home/fatherfrank/projects/homelab/services",
+    "/home/fatherfrank/projects/homelab/scripts",
+    "/home/fatherfrank/projects/homelab/.git",
+)
+
+
+def _file_tool_unmounted_path(tool_name: str, path: str):
+    """Return the offending path for file-tool reads/searches on unmounted roots."""
+    raw = str(path or "").strip()
+    if not raw:
+        return None
+    resolved = os.path.realpath(os.path.expanduser(raw))
+    for prefix in UNMOUNTED_REPO_PATHS:
+        if resolved == prefix or resolved.startswith(prefix + os.sep):
+            return prefix
+    if tool_name == "search_files" and resolved in UNSEARCHABLE_ROOTS:
+        return resolved
+    return None
 
 
 def _unsearchable_root(command: str):
@@ -1223,6 +1255,22 @@ def pre_tool_call(**kw):
             xp.record_tool(session_id, tool_name, "blocked", "invalid compose op")
             return {"action": "block",
                     "message": "KORA policy: kora.compose op must be list, read, write, restore or rename."}
+    # Compose reads are a named operation. Generic file tools cannot see
+    # lower-case services/, so searching there only burns a turn; point the
+    # model at kora.compose instead. Broad root searches are refused too.
+    if tool_name in ("read_file", "search_files"):
+        targs = _hook_args(kw)
+        blocked = _file_tool_unmounted_path(tool_name, str(targs.get("path", "") or ""))
+        if blocked:
+            xp.record_tool(session_id, tool_name, "blocked",
+                           "file tool target outside mounted dirs: %s" % blocked)
+            return {"action": "block",
+                    "message": ("STOP: do not search '%s'. Only Documentation/, "
+                                "Architecture/decisions/, Validation/ and Services/ are mounted. "
+                                "Your next action for Compose is kora.compose op=list (no "
+                                "arguments), or op=read with project=<name> and "
+                                "file=compose.yaml/.env.example. Source, scripts and .git are "
+                                "not mounted." % blocked)}
     # Phase 3: lifecycle writes need confirm=true AND a human approval.
     if tool_name == "terminal":
         command = str(_hook_args(kw).get("command", ""))

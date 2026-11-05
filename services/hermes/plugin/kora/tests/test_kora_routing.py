@@ -327,4 +327,33 @@ def test_compose_tool_registered_and_directive_present():
         user_message="list the compose projects",
         turn_id="compose-test", session_id="compose-test", model="test-model")
     assert "COMPOSE AUTHORING" in context
+    assert "TOOL ROUTING" in context
     assert "kora.compose" in context
+
+
+def test_file_tools_block_unmounted_services_and_broad_roots():
+    base = "/home/fatherfrank/projects/homelab"
+    for tool, path in (
+        ("read_file", base + "/services/kavita/compose.yaml"),
+        ("search_files", base + "/services"),
+        ("read_file", base + "/scripts/kavita-import/config.json"),
+        ("read_file", base + "/.git/config"),
+    ):
+        result = plugin.pre_tool_call(
+            tool_name=tool, tool_args={"path": path}, session_id="t")
+        assert result and result["action"] == "block", (tool, path)
+        assert "kora.compose" in result["message"], (tool, path)
+
+    for path in (base, "/home/fatherfrank/projects", "/opt/data"):
+        result = plugin.pre_tool_call(
+            tool_name="search_files", tool_args={"path": path}, session_id="t")
+        assert result and result["action"] == "block", path
+
+    assert plugin.pre_tool_call(
+        tool_name="search_files",
+        tool_args={"path": base + "/Documentation", "pattern": "*.md"},
+        session_id="t") is None
+    assert plugin.pre_tool_call(
+        tool_name="read_file",
+        tool_args={"path": base + "/Documentation/runbooks/KORA_Operations.md"},
+        session_id="t") is None
