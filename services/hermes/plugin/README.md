@@ -42,6 +42,18 @@ Before deploying, run the plugin regression tests:
 python3 -m pytest services/hermes/plugin/kora/tests -q
 ```
 
+## Hard guards (enforced in `pre_tool_call`, not by prompt text alone)
+
+Some behaviours are too important to leave to a small model's compliance, so the
+hook blocks them outright and explains the alternative:
+
+| Guard | Why |
+| --- | --- |
+| State-changing KORA tools inside a subagent (`task_id` `sa-…` / `subagent-…`) | A child has no approval prompt, so the write can only fail closed. Blocked, with "re-issue this yourself as the head agent". |
+| `terminal` running a bare `df` (no path operand) | Inside Hermes this reports the container overlay, not the host pools — it produced "91 % used" for a pool that was 55 % used. Blocked, pointing at `kora.diagnostics op=host`. |
+
+`df <path>`, `free`, `du` and normal shell use are still allowed.
+
 ## Phase history
 
 * Phase 1 — live-state reasoning semantics (`LIVE_STATE_DIRECTIVE`).
