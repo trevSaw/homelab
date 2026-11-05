@@ -263,6 +263,26 @@ verified after the fact. Live Docker data now takes precedence over
 `/opt/data/docker-state/*`, which remains fallback/contextual evidence. Failure
 to inspect is still never evidence of absence.
 
+## Sanitized Compose access (ADR-0021/0022)
+
+KORA reads and authors canonical Compose files through one tool,
+`kora.compose`, backed by `docker-admin`:
+
+| Op | Type | Purpose |
+| --- | --- | --- |
+| `list` | read | project dirs with a Compose file (names only) |
+| `read` | read | raw `compose.yaml`/`.env.example` text (200 KB cap) |
+| `write` | **write** | validate -> backup -> atomic replace; returns diff + backup |
+| `restore` | **write** | restore a named `.kora-backups/` backup, revalidate |
+| `rename` | **write** | rename one project directory |
+
+Only `compose.yaml`, `compose.yml`, `docker-compose.yml` and `.env.example`
+under `services/<project>/` are reachable. `.env`, source, scripts, `.git`,
+`Personal/` and unrelated configuration are not. Writes require `confirm=true`
+and the human approval gate (`compose_<op>:<project>`); subagents are blocked.
+Backups live in `services/<project>/.kora-backups/` (gitignored). There is no
+delete/remove. The repo remains the source of truth.
+
 ## External web research (Phase 5)
 
 KORA has governed external web research through the **self-hosted SearXNG**

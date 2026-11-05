@@ -33,6 +33,10 @@ Discord / Open WebUI  ->  Hermes (KORA)  ->  docker-admin  ->  Docker
 | "who publishes port 8096" | `kora.diagnostics` (`ports`) | no |
 | "is the stack for kavita up" | `kora.diagnostics` (`compose`) | no |
 | "what containers are running" | `kora.docker_list` / `kora.docker_inspect` | no |
+| "list service projects / show the kavita compose file" | `kora.compose` (`list`, `read`) | no |
+| "create/edit a compose file or `.env.example`" | `kora.compose` (`write`) | **yes** — approval |
+| "rename the kavita project directory" | `kora.compose` (`rename`) | **yes** — approval |
+| "roll back that compose edit" | `kora.compose` (`restore`) | **yes** — approval |
 | "restart kavita" | `kora.docker_restart` | **yes** — approval |
 | "stop / start lazylibrarian" | `kora.docker_stop` / `kora.docker_start` | **yes** — approval |
 | "deploy the kavita compose project" | `kora.docker_compose_up` | **yes** — approval |
@@ -44,9 +48,10 @@ Discord / Open WebUI  ->  Hermes (KORA)  ->  docker-admin  ->  Docker
 
 - State-changing calls raise a prompt in the channel: **once / session / always /
   deny**. The window is 10 minutes; no answer means no action.
-- Approvals are scoped to one tool plus one target (`docker_restart:kavita`).
-  Approving a stop does not approve a restart, and approving one container does
-  not approve another.
+- Approvals are scoped to one tool plus one target (`docker_restart:kavita`,
+  `compose_write:kavita`). Approving a stop does not approve a restart,
+  approving a write does not approve a rename, and approving one container or
+  project does not approve another.
 - The model cannot answer its own prompt, retry a denial, or rephrase the request
   to get past a block.
 - Subagents cannot approve anything, so state-changing tools are refused inside
@@ -58,9 +63,11 @@ Discord / Open WebUI  ->  Hermes (KORA)  ->  docker-admin  ->  Docker
 ## Things KORA cannot do (and should say so)
 
 - **Read repo source.** Only `Documentation/`, `Architecture/decisions/`,
-  `Validation/` and `Services/` are mounted in Hermes. `scripts/`, compose files
-  and code are not visible, so questions about pipeline internals end with the
-  canonical path, not the answer.
+  `Validation/` and `Services/` are mounted in Hermes. Compose files and
+  `.env.example` under `services/<project>/` are available through
+  `kora.compose` (filename allowlist). Source code, `scripts/`, `.git`,
+  `Personal/` and `.env` are not visible, so questions about pipeline internals
+  end with the canonical path, not the answer.
 - **See host storage through the shell.** A bare `df` reports the container
   overlay. Disk questions must go through `kora.diagnostics op=host`, which
   covers `/hive`, `/ssd`, `/mnt` and `/repo`.
@@ -97,7 +104,7 @@ matching `started_at`.
 ## Operating notes
 
 - `docker-admin` health and version: `docker exec hermes curl -s http://docker-admin:8765/healthz`.
-- KORA tool inventory: `docker exec hermes hermes plugins doctor kora` (28 tools currently).
+- KORA tool inventory: `docker exec hermes hermes plugins doctor kora` (29 tools currently).
 - Model policy: delegation runs on `deepseek-v4.1-flash`; `deepseek-v4-pro` is
   forbidden (`services/hermes/README.md`, "Model policy").
 - Discord currently gets the toolsets `connections, file, kora, taskbridge,
