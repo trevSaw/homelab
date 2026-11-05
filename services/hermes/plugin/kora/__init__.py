@@ -1207,6 +1207,11 @@ def pre_tool_call(**kw):
                         "message": ("KORA policy: kora.compose op=read only accepts "
                                     "compose.yaml, compose.yml, docker-compose.yml or .env.example "
                                     "under services/<project>/.")}
+            # A verbatim file read is not a deployment plan. Mark the turn so
+            # the output evidence guard does not demand four plan sections.
+            rec = xp.current_record(session_id)
+            if rec is not None:
+                rec["compose_read"] = True
         elif op in COMPOSE_WRITE_OPS:
             project = str(targs.get("project", "")).strip()
             if not _DOCKER_NAME_RE.match(project):
@@ -1388,7 +1393,12 @@ def transform_llm_output(**kw):
         "governance": "allowed",
     }, sort_keys=True))
     rec["response_text"] = text
-    note = _evidence_check(text)
+    # Only actual plan/proposal requests get the evidence warning. A verbatim
+    # kora.compose read/list is source evidence, not a plan to deploy.
+    request = str(rec.get("request_text") or "")
+    note = None
+    if not rec.get("compose_read") and _PLAN_INTENT_RE.search(request):
+        note = _evidence_check(text)
     return text + (("\n\n" + note) if note else "") + "\n\n" + digest
 
 

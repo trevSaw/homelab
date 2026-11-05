@@ -107,5 +107,8 @@ Total: 29 tools, 5 hooks.
 * Phase 6.2 (routing) — a final short `TOOL ROUTING` directive and an imperative
   STOP/next-action block message, so a blocked search routes straight to
   `kora.compose op=list` instead of stalling.
+* Phase 6.3 (evidence guard) — a verbatim `kora.compose` read/list no longer
+  triggers the four-section plan warning; the warning remains for actual
+  plan/proposal requests.
 
 See `Documentation/Phase3/KORA_Controlled_Administration.md`.

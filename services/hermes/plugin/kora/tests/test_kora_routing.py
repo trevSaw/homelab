@@ -357,3 +357,27 @@ def test_file_tools_block_unmounted_services_and_broad_roots():
         tool_name="read_file",
         tool_args={"path": base + "/Documentation/runbooks/KORA_Operations.md"},
         session_id="t") is None
+
+
+def test_compose_read_is_not_treated_as_a_deployment_plan():
+    sid = "compose-read-evidence"
+    plugin.pre_llm_call(
+        user_message="read services/kavita/compose.yaml",
+        turn_id="read-evidence", session_id=sid, model="m")
+    plugin.pre_tool_call(
+        tool_name="kora.compose",
+        tool_args={"op": "read", "project": "kavita", "file": "compose.yaml"},
+        session_id=sid)
+    out = plugin.transform_llm_output(
+        response_text="```yaml\nname: kavita\nimage: nginx:1.27\n```", session_id=sid)
+    assert "KORA evidence check" not in out
+
+
+def test_plan_request_still_gets_the_evidence_warning():
+    sid = "plan-evidence"
+    plugin.pre_llm_call(
+        user_message="plan a kavita deployment",
+        turn_id="plan-evidence", session_id=sid, model="m")
+    out = plugin.transform_llm_output(
+        response_text="```yaml\nimage: nginx:1.27\n```", session_id=sid)
+    assert "KORA evidence check" in out
