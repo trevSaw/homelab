@@ -344,3 +344,59 @@ def test_rename_project_moves_directory(mod, tmp_path, monkeypatch):
     assert not (services / "alpha").exists()
     with pytest.raises(mod.AdminError):
         mod._rename_project("alpha-renamed", "beta")
+
+
+# --- Read-only Compose drift audit (ADR-0021 amendment) -------------------- #
+
+def test_compose_drift_detects_missing_extra_stopped_unhealthy(mod):
+    expected = ["web", "db"]
+    items = [
+        {"Service": "web", "State": "running", "Health": "healthy"},
+        {"Service": "old", "State": "running", "Health": ""},
+        {"Service": "db", "State": "exited", "Health": "unhealthy"},
+    ]
+    out = mod._compose_drift(expected, items)
+    assert out["missing"] == []
+    assert out["extra"] == ["old"]
+    assert out["not_running"] == ["db"]
+    assert out["unhealthy"] == ["db"]
+    assert out["drift"] is True
+
+
+def test_compose_drift_clean(mod):
+    out = mod._compose_drift(
+        ["web"], [{"Service": "web", "State": "running", "Health": "healthy"}])
+    assert out["drift"] is False
+    assert out["findings"] == []
+
+
+def test_compose_drift_reports_missing_services(mod):
+    out = mod._compose_drift(["web", "db"], [{"Service": "web", "State": "running"}])
+    assert out["missing"] == ["db"]
+    assert "missing: db" in out["findings"]
+
+
+def test_compose_audit_uses_compose_services_and_ps(mod, monkeypatch):
+    projects = [
+        {"name": "alpha", "compose_file": "compose.yaml"},
+        {"name": "beta", "compose_file": "compose.yml"},
+    ]
+    monkeypatch.setattr(mod, "_list_projects", lambda: {"projects": projects})
+    monkeypatch.setattr(mod, "_compose_file", lambda name: "/tmp/%s/compose.yaml" % name)
+
+    def fake_run(argv, **kw):
+        if "config" in argv:
+            return 0, "web\ndb\n", ""
+        if "ps" in argv:
+            return 0, '{"Service":"web","State":"running","Health":"healthy"}\n', ""
+        return 0, "", ""
+
+    monkeypatch.setattr(mod, "_run", fake_run)
+    out = mod._compose_audit()
+    assert out["summary"]["projects"] == 2
+    assert out["summary"]["projects_with_drift"] == 2
+    assert out["summary"]["headline"].startswith("2 projects, 2 with drift")
+    assert out["report_text"].startswith("2 projects, 2 with drift")
+    assert "- alpha:" in out["report_text"]
+    assert out["projects"][0]["missing"] == ["db"]
+    assert out["projects"][0]["actual_services"] == ["web"]

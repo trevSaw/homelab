@@ -2,13 +2,34 @@
 
 | Component | Image / Tag | Notes |
 | --- | --- | --- |
-| docker-admin | `homelab/docker-admin:1.4.0` | Locally built (`Dockerfile`); stdlib-only whitelist HTTP server, Novelas job endpoint, read-only diagnostics, act layer, sanitized Compose read/authoring |
+| docker-admin | `homelab/docker-admin:1.5.2` | Locally built (`Dockerfile`); stdlib-only whitelist HTTP server, Novelas job endpoint, read-only diagnostics, act layer, sanitized Compose read/authoring, one-call drift audit |
 | Base image | `python:3.12-slim` | Pinned major/minor (build pulls latest patch) |
 | Docker CLI | host `/usr/bin/docker` | Bind-mounted read-only at runtime (`v29.5.3`) |
 | docker compose plugin | host `/usr/libexec/docker/cli-plugins/docker-compose` | Bind-mounted read-only at runtime (`v5.1.4`) |
 | Image ID | `sha256:9ada391e95801b9b1a66a8c9f124986c89adae6026a5eb2be574e3f690441112` | Rebuild on `app.py` change |
 
 ## Changes
+
+### 1.5.2 — 2026-11-05
+
+- Audit response adds `report_text`: the exact headline plus only drift rows,
+  ready for the model to return verbatim. Prevents truncation/regrouping.
+
+### 1.5.1 — 2026-11-05
+
+- Audit response includes `summary.headline` with exact counts, so the model
+  quotes one line instead of inventing percentages.
+- Audit directive: report only findings; remediation must use KORA tools
+  (`kora.docker_logs`/`kora.docker_inspect`/`kora.docker_restart`/
+  `kora.docker_start`/`kora.docker_compose_up`), never shell docker commands.
+
+### 1.5.0 — 2026-11-05
+
+- ADR-0021 amendment: read-only `GET /audit/compose`. One call compares every
+  project's declared services (`compose config --services`) with its actual
+  containers (`compose ps --all --format json`) and reports missing, extra,
+  not-running, unhealthy and project-not-running. Service names + state only;
+  no env values. Replaces model-driven 49-project loops/scripts.
 
 ### 1.4.0 — 2026-11-05
 

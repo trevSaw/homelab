@@ -25,6 +25,7 @@ Exposed (all require ``Authorization: Bearer <token>`` except ``/healthz``):
   POST /containers/<name>/restart    {"confirm": true}
   POST /compose/validate             {"project": "...", "service": "..." (optional)}
   POST /compose/up                   {"project": "...", "service": "..." (optional), "confirm": true}
+  GET  /audit/compose                read-only Compose-project vs container drift audit
   GET  /repo/services                list project dirs with a Compose file (no contents)
   GET  /repo/service/<project>/<file>  raw allowlisted file (Compose or .env.example)
   POST /repo/service/<project>/<file>  {"content": "...", "confirm": true}
@@ -64,7 +65,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "1.4.0"
+VERSION = "1.5.2"
 
 PORT = int(os.environ.get("DOCKER_ADMIN_PORT", "8765"))
 REPO = os.environ.get("DOCKER_ADMIN_REPO", "/repo")
@@ -1340,6 +1341,139 @@ def _diag_ports(port: int) -> dict:
     }
 
 
+def _compose_drift(expected, items, config_error=None, ps_error=None) -> dict:
+    """Compare declared Compose services with the containers Compose reports."""
+    expected = sorted({str(s) for s in (expected or []) if str(s).strip()})
+    items = items or []
+    actual_services = sorted({
+        str(i.get("Service")) for i in items if i.get("Service")
+    })
+    missing = sorted(set(expected) - set(actual_services))
+    extra = sorted(set(actual_services) - set(expected))
+    not_running = sorted({
+        str(i.get("Service")) for i in items
+        if i.get("Service") and str(i.get("State") or "").lower() != "running"
+    })
+    unhealthy = sorted({
+        str(i.get("Service")) for i in items
+        if i.get("Service") and str(i.get("Health") or "").lower() not in ("", "healthy")
+    })
+    findings = []
+    if config_error:
+        findings.append("compose-config-failed: " + str(config_error)[:400])
+    if ps_error:
+        findings.append("compose-ps-failed: " + str(ps_error)[:400])
+    if expected and not items:
+        findings.append("project-not-running")
+    if missing:
+        findings.append("missing: " + ", ".join(missing))
+    if extra:
+        findings.append("extra: " + ", ".join(extra))
+    if not_running:
+        findings.append("not-running: " + ", ".join(not_running))
+    if unhealthy:
+        findings.append("unhealthy: " + ", ".join(unhealthy))
+    return {
+        "expected_services": expected,
+        "actual_services": actual_services,
+        "missing": missing,
+        "extra": extra,
+        "not_running": not_running,
+        "unhealthy": unhealthy,
+        "drift": bool(findings),
+        "findings": findings,
+    }
+
+
+def _compose_audit() -> dict:
+    """Read-only drift audit: every Compose project vs its running containers."""
+    projects = _list_projects()["projects"]
+    rows = []
+    summary = {
+        "projects": 0, "projects_with_drift": 0,
+        "compose_services": 0, "containers": 0, "running": 0,
+    }
+    for project in projects:
+        name = project["name"]
+        try:
+            path = _compose_file(name)
+        except AdminError as exc:
+            rows.append({
+                "project": name, "compose_file": project.get("compose_file"),
+                "drift": True, "findings": ["compose-file-error: " + exc.message],
+            })
+            summary["projects"] += 1
+            summary["projects_with_drift"] += 1
+            continue
+        directory = os.path.dirname(path)
+        rc, out, err = _run(
+            [DOCKER, "compose", "--project-directory", directory, "-f", path,
+             "config", "--services"],
+            timeout=30, cwd=directory,
+        )
+        expected = [line.strip() for line in out.splitlines() if line.strip()] if rc == 0 else []
+        config_error = None if rc == 0 else (err or out).strip()[:400]
+        ps_rc, ps_out, ps_err = _run(
+            [DOCKER, "compose", "--project-directory", directory, "-f", path,
+             "ps", "--all", "--format", "json"],
+            timeout=30, cwd=directory,
+        )
+        items = []
+        if ps_rc == 0:
+            text = ps_out.strip()
+            if text.startswith("["):
+                try:
+                    items = json.loads(text)
+                except Exception:
+                    items = []
+            else:
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line.startswith("{"):
+                        try:
+                            items.append(json.loads(line))
+                        except Exception:
+                            continue
+        ps_error = None if ps_rc == 0 else (ps_err or ps_out).strip()[:400]
+        drift = _compose_drift(expected, items, config_error, ps_error)
+        row = {
+            "project": name,
+            "compose_file": project.get("compose_file"),
+            "expected": len(expected),
+            "containers": len(items),
+        }
+        row.update(drift)
+        rows.append(row)
+        summary["projects"] += 1
+        summary["compose_services"] += len(expected)
+        summary["containers"] += len(items)
+        summary["running"] += sum(
+            1 for i in items if str(i.get("State") or "").lower() == "running"
+        )
+        if drift["drift"]:
+            summary["projects_with_drift"] += 1
+    rows.sort(key=lambda r: r["project"])
+    summary["headline"] = (
+        "%d projects, %d with drift, %d declared services, %d containers (%d running)"
+        % (summary["projects"], summary["projects_with_drift"],
+           summary["compose_services"], summary["containers"], summary["running"])
+    )
+    report_lines = [summary["headline"]]
+    drift_rows = [r for r in rows if r.get("drift")]
+    if drift_rows:
+        for row in drift_rows:
+            report_lines.append("- %s: %s" % (
+                row["project"], "; ".join(row.get("findings") or [])))
+    else:
+        report_lines.append("- No drift detected.")
+    return {
+        "service": "docker-admin", "status": "ok",
+        "summary": summary,
+        "report_text": "\n".join(report_lines),
+        "projects": rows,
+    }
+
+
 def _diag_compose(project: str) -> dict:
     path = _compose_file(project)
     directory = os.path.dirname(path)
@@ -1483,6 +1617,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, _diag_ports(port))
             if len(parts) == 3 and parts[0] == "diagnostics" and parts[1] == "compose":
                 return self._send(200, _diag_compose(parts[2]))
+            if path == "/audit/compose":
+                return self._send(200, _compose_audit())
             if path == "/repo/services":
                 return self._send(200, _list_projects())
             if len(parts) == 4 and parts[0] == "repo" and parts[1] == "service":

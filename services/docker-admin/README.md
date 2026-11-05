@@ -59,6 +59,7 @@ All endpoints require `Authorization: Bearer $DOCKER_ADMIN_TOKEN` except
 | POST | `/jobs/novelas/<job-id>/cancel` | Stop a running Novelas job | **write** |
 | POST | `/compose/validate` | `docker compose config --quiet` for one project | read |
 | POST | `/compose/up` | `docker compose up -d --no-build` for one project (recreate/deploy), then report | **write** |
+| GET | `/audit/compose` | One read-only drift audit: Compose services vs running containers | read |
 | GET | `/repo/services` | List project dirs with a Compose file (names only) | read |
 | GET | `/repo/service/<project>/<file>` | Raw allowlisted Compose/`.env.example` text | read |
 | POST | `/repo/service/<project>/<file>` | Validate, back up and atomically write one allowlisted file | **write** |
@@ -102,6 +103,14 @@ directory and refuses an existing destination. There is no delete/remove.
 The helper mounts `/repo` read-only and adds a nested read-write mount of
 `services/` only. It runs as uid 1000 (repo owner), so it can read `.env` for
 Compose substitution; the HTTP API never returns it.
+
+`GET /audit/compose` is a read-only, one-call audit. For each project it runs
+`docker compose config --services` for the declared services and
+`docker compose ps --all --format json` for the actual containers, then reports
+`missing`, `extra`, `not-running`, `unhealthy` and `project-not-running`.
+It returns service names and container state only — never environment values.
+KORA reaches it through `kora.audit op=compose`; it is not approval-gated
+because it changes nothing.
 
 ### The Novelas job
 
