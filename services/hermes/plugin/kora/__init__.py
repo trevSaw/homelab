@@ -162,10 +162,13 @@ LIVE_STATE_DIRECTIVE = (
     "the uncertainty for (3)-(5). C. CONTAINERS/SERVICES: use live kora.docker_* first; if "
     "unavailable fall back to the read-only snapshot /opt/data/docker-state; state only what "
     "the evidence establishes; if live state is required but unavailable, say so. D. REPO "
-    "REALITY: only the documentation dirs (Documentation, Architecture/decisions, Validation, "
-    "Services) under /home/fatherfrank/projects/homelab are mounted (rw); the rest of the "
-    "canonical repo is NOT mounted and NO server-side Obsidian vault exists; /opt/data/"
-    "homelab-workspace is DEPRECATED. E. APPLICATION STATE (e.g. torrents): use "
+    "REALITY: only Documentation/, Architecture/decisions/, Validation/ and Services/ under "
+    "/home/fatherfrank/projects/homelab are mounted (rw). Nothing else is: scripts/, compose "
+    "files, source code and the vault are NOT visible from Hermes, and /opt/data/homelab-workspace "
+    "is DEPRECATED. So never search for scripts/code (a find for novelas.py or a compose file will "
+    "always fail): if asked about source files, say the source is not readable from Hermes and "
+    "name its canonical path so the user can open it. Call tools directly; never print a tool "
+    "call as JSON text instead of invoking it. E. APPLICATION STATE (e.g. torrents): use "
     "kora.qbit_* live; if unavailable "
     "report 'cannot determine' \u2014 never 'zero'/'absent', and never infer app state from container "
     "state."
@@ -922,6 +925,8 @@ def pre_llm_call(**kw) -> str:
         "strategy": strategy["name"],
         "services_used": rec["services_used"],
         "governance": "allowed",
+        "repo": "/home/fatherfrank/projects/homelab",
+        "mounted": ["Documentation", "Architecture/decisions", "Validation", "Services"],
         "produced_by": "kora-agent-plugin",
         "council": {"head": "KORA", "members": COUNCIL_MEMBERS, "invoke": "delegate_task"},
     }
