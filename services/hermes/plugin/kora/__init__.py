@@ -993,6 +993,40 @@ def _bare_df(command: str) -> bool:
     return False
 
 
+# Roots that cannot contain repo source (not mounted) or are too broad to scan.
+# Only Documentation/, Architecture/decisions/, Validation/ and Services/ are
+# mounted, so a search of the repo root or of / can never find source files.
+UNSEARCHABLE_ROOTS = {
+    "/", "/home", "/home/fatherfrank", "/home/fatherfrank/projects",
+    "/home/fatherfrank/projects/homelab", "/opt/data",
+}
+
+
+def _unsearchable_root(command: str):
+    """Return the offending root when a recursive search targets an unmounted one."""
+    for segment in re.split(r"[;&|]+", command or ""):
+        tokens = segment.strip().split()
+        if not tokens or tokens[0] == "#":
+            continue
+        if tokens[0] == "sudo":
+            tokens = tokens[1:]
+        if not tokens:
+            continue
+        tool, rest = tokens[0], tokens[1:]
+        flags = [t for t in rest if t.startswith("-")]
+        operands = [t for t in rest if not t.startswith("-")]
+        recursive = any("r" in flag or "R" in flag for flag in flags)
+        if tool == "find":
+            root = operands[0] if operands else None
+            if root in UNSEARCHABLE_ROOTS:
+                return root
+        elif tool in ("grep", "ls", "rg") and recursive:
+            root = operands[-1] if operands else None
+            if root in UNSEARCHABLE_ROOTS:
+                return root
+    return None
+
+
 def _is_subagent_context(kw) -> bool:
     """Children run with task ids like 'sa-0-1a2b3c4d' / 'subagent-2-...'.
 
@@ -1031,6 +1065,17 @@ def pre_tool_call(**kw):
         return {"action": "block",
                 "message": "KORA policy: destructive operations are not exposed."}
     # Phase 3: lifecycle writes need confirm=true AND a human approval.
+    if tool_name == "terminal":
+        command = str(_hook_args(kw).get("command", ""))
+        root = _unsearchable_root(command)
+        if root is not None:
+            xp.record_tool(session_id, tool_name, "blocked", "search outside mounted dirs: %s" % root)
+            return {"action": "block",
+                    "message": ("KORA policy: '%s' cannot contain repo source - only Documentation/, "
+                                "Architecture/decisions/, Validation/ and Services/ are mounted in "
+                                "Hermes. Searching it always fails. If the user asked about source "
+                                "files, say the source is not readable from Hermes and give its "
+                                "canonical path under /home/fatherfrank/projects/homelab." % root)}
     if tool_name == "terminal" and _bare_df(str(_hook_args(kw).get("command", ""))):
         xp.record_tool(session_id, tool_name, "blocked", "bare df reports the container view")
         return {"action": "block",

@@ -219,3 +219,28 @@ def test_delegation_directive_forbids_delegating_operational_work():
         assert phrase in text, phrase
     # The guard that makes delegated writes pointless must stay explained.
     assert "cannot approve" in text
+
+
+def test_unsearchable_roots_are_blocked():
+    blocked = [
+        "find / -name 'novelas.py' 2>/dev/null",
+        "find /opt/data -name 'novelas.py' -type f",
+        "ls -R /home/fatherfrank/projects/homelab",
+        "grep -R \"parent\" -n /home/fatherfrank/projects/homelab",
+        "find /home/fatherfrank/projects -name '*.py'",
+    ]
+    for command in blocked:
+        result = plugin.pre_tool_call(
+            tool_name="terminal", tool_args={"command": command}, session_id="t")
+        assert result and result["action"] == "block", command
+        assert "mounted" in result["message"]
+    allowed = [
+        "find /opt/data/homelab-docs -name '*.md'",
+        "ls -R /home/fatherfrank/projects/homelab/Documentation",
+        "grep -R 'kavita' -n /home/fatherfrank/projects/homelab/Services",
+        "ls /home/fatherfrank/projects/homelab",
+    ]
+    for command in allowed:
+        assert plugin.pre_tool_call(
+            tool_name="terminal", tool_args={"command": command}, session_id="t"
+        ) is None, command

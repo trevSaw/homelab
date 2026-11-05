@@ -51,6 +51,7 @@ hook blocks them outright and explains the alternative:
 | --- | --- |
 | State-changing KORA tools inside a subagent (`task_id` `sa-…` / `subagent-…`) | A child has no approval prompt, so the write can only fail closed. Blocked, with "re-issue this yourself as the head agent". |
 | `terminal` running a bare `df` (no path operand) | Inside Hermes this reports the container overlay, not the host pools — it produced "91 % used" for a pool that was 55 % used. Blocked, pointing at `kora.diagnostics op=host`. |
+| `terminal` searching an unmounted root (`find /`, `find /opt/data`, `ls -R`/`grep -R` on the repo root) | Only four directories are mounted, so those searches can never find source and burn the turn. Blocked, pointing at the canonical path. |
 
 `df <path>`, `free`, `du` and normal shell use are still allowed.
 
