@@ -210,3 +210,12 @@ def test_bare_df_is_blocked_but_path_df_is_not():
     for command in ("df -h /opt/data", "free -h", "du -sh /opt/data", "docker ps"):
         assert plugin.pre_tool_call(
             tool_name="terminal", tool_args={"command": command}, session_id="t") is None, command
+
+
+def test_delegation_directive_forbids_delegating_operational_work():
+    text = plugin.DELEGATION_DIRECTIVE
+    assert "Do NOT delegate" in text
+    for phrase in ("a single kora.* tool call", "live-state", "Novelas job"):
+        assert phrase in text, phrase
+    # The guard that makes delegated writes pointless must stay explained.
+    assert "cannot approve" in text

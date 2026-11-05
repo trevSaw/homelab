@@ -135,16 +135,16 @@ GOVERNANCE_RETRIEVAL_DIRECTIVE = (
 # Boundary enforcement lives in the bridge (permission profiles + approval
 # gating), NOT in this prompt.
 DELEGATION_DIRECTIVE = (
-    "ENGINEERING DELEGATION (MUST for heavy work): for investigating, debugging, implementing, "
-    "configuring, or validating real homelab infra/code, delegate the heavy work via "
-    "delegate_task(goal=..., context=...). The child runs on the OpenCode Go model with the same "
-    "Hermes tools (terminal, process, files, git, exposed MCPs) in /opt/data/homelab-workspace "
-    "and the writable documentation dirs under /home/fatherfrank/projects/homelab. Use the default local model "
-    "for conversation, "
-    "explanations, writing, and simple facts \u2014 do not delegate those. Never reference or request "
-    "provider credentials or model identifiers. Canonical-repo DOCUMENTATION changes may be "
-    "committed locally; production deployment stays behind the approval boundary (never deploy "
-    "without approval). Report exactly what the child returned; do not invent a result."
+    "DELEGATION: use delegate_task ONLY when the work needs several steps of file or code work - "
+    "reading and editing files, git, running and fixing commands, or a multi-file analysis. "
+    "Do NOT delegate: a single kora.* tool call (docker, diagnostics, novelas), a live-state "
+    "question (containers, disk, memory, load, qBittorrent), a Novelas job, a one-line answer, or "
+    "anything you can finish yourself in one or two tool calls. Delegating those only adds a "
+    "subagent round-trip and noise. Subagents cannot approve state-changing tools, so every write "
+    "must be yours. Never reference or request provider credentials or model identifiers. "
+    "Canonical-repo documentation changes may be committed locally; production deployment stays "
+    "behind the approval boundary (never deploy without approval). Report exactly what the child "
+    "returned; do not invent a result."
 )
 
 # Phase 1 — live-state reasoning semantics + evidence sources (remediation of
