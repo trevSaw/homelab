@@ -395,3 +395,37 @@ def test_audit_tool_is_read_only_and_registered():
     assert "AUDIT (read-only)" in context
     assert "kora.audit" in context
     assert "never write or execute a script" in plugin.TOOL_ROUTING_DIRECTIVE
+
+
+def test_audit_request_forces_the_one_call_path():
+    sid = "audit-guard"
+    context = plugin.pre_llm_call(
+        user_message="audit the Compose projects against the running containers",
+        turn_id="audit-guard", session_id=sid, model="m")
+    assert "AUDIT REQUEST" in context
+    blocked_calls = [
+        ("delegate_task", {"goal": "audit the compose projects"}),
+        ("search_files", {"path": "/opt/data", "pattern": "compose"}),
+        ("read_file", {"path": "/home/fatherfrank/projects/homelab/services/kavita/compose.yaml"}),
+        ("terminal", {"command": "docker ps"}),
+        ("kora.diagnostics", {"op": "overview"}),
+        ("kora.compose", {"op": "list"}),
+    ]
+    for tool, args in blocked_calls:
+        result = plugin.pre_tool_call(tool_name=tool, tool_args=args, session_id=sid)
+        assert result and result["action"] == "block", tool
+        assert "kora.audit" in result["message"], tool
+    assert plugin.pre_tool_call(
+        tool_name="kora.audit", tool_args={"op": "compose"}, session_id=sid) is None
+    assert plugin.pre_tool_call(
+        tool_name="kora.compose", tool_args={"op": "audit"}, session_id=sid) is None
+
+
+def test_non_audit_request_is_not_forced_through_audit_guard():
+    sid = "non-audit-guard"
+    plugin.pre_llm_call(
+        user_message="restart kavita", turn_id="non-audit-guard",
+        session_id=sid, model="m")
+    assert plugin.pre_tool_call(
+        tool_name="delegate_task", tool_args={"goal": "inspect logs"},
+        session_id=sid) is None

@@ -80,7 +80,11 @@ that called a nonexistent `kora` CLI and `docker ps`. Add one read-only endpoint
   `project-not-running` and `compose-config-failed`.
 - It returns service names and container state only; no environment values,
   no resolved config, no writes.
-- KORA reaches it through `kora.audit op=compose`, one call, ungated.
+- KORA reaches it through `kora.audit op=compose`, one call, ungated. The
+  alias `kora.compose op=audit` exists for models that already know the Compose
+  tool.
+- On an audit request, `pre_tool_call` blocks delegation, file searches/reads,
+  terminal and non-audit Compose calls, so the model has one deterministic path.
 
 This does not add a new boundary or privilege; it replaces an unreliable
 model-side loop with a read-only operation on the approved helper.

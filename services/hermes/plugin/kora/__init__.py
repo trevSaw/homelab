@@ -79,7 +79,7 @@ DOCKER_ADMIN_WRITE_TOOLS = {
 # filename allowlist and never returns .env or any other service file.
 COMPOSE_TOOL = "kora.compose"
 AUDIT_TOOL = "kora.audit"
-COMPOSE_READ_OPS = {"list", "read"}
+COMPOSE_READ_OPS = {"list", "read", "audit"}
 COMPOSE_WRITE_OPS = {"write", "restore", "rename"}
 COMPOSE_FILE_ALLOWLIST = {"compose.yaml", "compose.yml", "docker-compose.yml", ".env.example"}
 DOCKER_ADMIN_TOOLS = (DOCKER_ADMIN_READ_TOOLS | DOCKER_ADMIN_WRITE_TOOLS
@@ -228,7 +228,8 @@ DOCKER_ADMIN_DIRECTIVE = (
 # It never reads .env, source, scripts, .git, Personal or unrelated config.
 COMPOSE_DIRECTIVE = (
     "COMPOSE AUTHORING (ADR-0021/0022): use kora.compose for canonical Compose files. "
-    "READ (ungated): op=list; op=read with project and file. Allowed files are only "
+    "READ (ungated): op=list; op=read with project and file; op=audit for the full "
+    "Compose-vs-running drift report. Allowed files are only "
     "compose.yaml, compose.yml, docker-compose.yml and .env.example under services/<project>/. "
     "WRITE (human approval, confirm=true): op=write (content), op=restore (backup), op=rename "
     "(new_name). Never write .env or real secrets into .env.example. Before a write, state the "
@@ -245,7 +246,8 @@ COMPOSE_DIRECTIVE = (
 TOOL_ROUTING_DIRECTIVE = (
     "TOOL ROUTING: if the request concerns Compose projects or Compose/.env.example files, "
     "your FIRST action is kora.compose: op=list to list projects, op=read to read one file. "
-    "For a drift audit use kora.audit op=compose once; never write or execute a script, and "
+    "For a drift audit use kora.audit op=compose once (alias kora.compose op=audit); never "
+    "write or execute a script, and "
     "never loop kora.compose/kora.diagnostics over every project. Never use search_files, "
     "read_file or terminal for Compose; those paths are not mounted. If a tool call is blocked "
     "with a STOP message, follow the action it names."
@@ -253,7 +255,8 @@ TOOL_ROUTING_DIRECTIVE = (
 
 AUDIT_DIRECTIVE = (
     "AUDIT (read-only): when the user asks to compare Compose projects with running containers, "
-    "or to report drift, call kora.audit op=compose ONCE. Do not write a script, do not run "
+    "or to report drift, call kora.audit op=compose ONCE (alias: kora.compose op=audit). "
+    "Do not write a script, do not run "
     "subprocess/docker ps, and do not iterate kora.compose or kora.diagnostics over all "
     "projects. Return report_text VERBATIM as the first part of your answer; do not truncate "
     "it, regroup projects, invent percentages or recompute ratios. It already contains only "
@@ -830,6 +833,9 @@ def handler_compose(args, **kw):
                           sort_keys=True)
     if op == "list":
         return json.dumps(_docker_admin_request("GET", "/repo/services"), sort_keys=True)
+    if op == "audit":
+        return json.dumps(_docker_admin_request("GET", "/audit/compose", timeout=180.0),
+                          sort_keys=True)
 
     project = str(a.get("project", "")).strip()
     if not _DOCKER_NAME_RE.match(project):
@@ -1031,6 +1037,8 @@ def pre_llm_call(**kw) -> str:
     rec = xp.begin_record(turn_id=turn_id, session_id=session_id, request=user,
                           classification=classification, strategy=strategy, model=model)
     xp.set_current(session_id, rec)
+    audit_request = bool(re.search(r"\b(audit|drift)\b", user or "", re.IGNORECASE))
+    rec["audit_request"] = audit_request
 
     if classification["label"] in FORBIDDEN:
         rec["governance"] = {"decision": "refused", "label": classification["label"],
@@ -1056,7 +1064,16 @@ def pre_llm_call(**kw) -> str:
     lead = (contract + "\n\n") if plan else ""
     tail = ("\n\n" + contract) if plan else ""
     mid = (RESEARCH_EVIDENCE_PROTOCOL + "\n\n") if plan else ""
-    return lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + COMPOSE_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + AUDIT_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + "\n\n" + TOOL_ROUTING_DIRECTIVE + tail
+    audit_hint = ""
+    if audit_request:
+        audit_hint = (
+            "AUDIT REQUEST: call kora.audit with {\"op\":\"compose\"} now "
+            "(or kora.compose with {\"op\":\"audit\"}). Do not delegate, search files, "
+            "read files, run terminal, or loop kora.compose/kora.diagnostics. "
+            "Return report_text verbatim."
+        )
+    prefix = (audit_hint + "\n\n") if audit_hint else ""
+    return prefix + lead + "[KORA runtime context] " + json.dumps(ctx, sort_keys=True) + "\n\n" + mid + COUNCIL_DIRECTIVE + "\n\n" + PROFILE_RETRIEVAL_DIRECTIVE + "\n\n" + GOVERNANCE_RETRIEVAL_DIRECTIVE + "\n\n" + DELEGATION_DIRECTIVE + "\n\n" + LIVE_STATE_DIRECTIVE + "\n\n" + QBIT_DIRECTIVE + "\n\n" + DOCKER_ADMIN_DIRECTIVE + "\n\n" + COMPOSE_DIRECTIVE + "\n\n" + DIAGNOSTICS_DIRECTIVE + "\n\n" + AUDIT_DIRECTIVE + "\n\n" + APPROVAL_DIRECTIVE + "\n\n" + NOVELAS_DIRECTIVE + "\n\n" + RESEARCH_DIRECTIVE + "\n\n" + TOOL_ROUTING_DIRECTIVE + tail
 
 
 # Phase 2.5/3 — human approval. These tools change running state, so KORA
@@ -1223,6 +1240,24 @@ def pre_tool_call(**kw):
         xp.record_tool(session_id, tool_name, "blocked", "destructive capability not exposed")
         return {"action": "block",
                 "message": "KORA policy: destructive operations are not exposed."}
+    # Audit requests get one deterministic path. The model repeatedly tried to
+    # delegate or search 49 projects instead of calling the one-call audit.
+    rec = xp.current_record(session_id)
+    if rec is not None and rec.get("audit_request"):
+        targs = _hook_args(kw)
+        op = str(targs.get("op", "")).strip().lower()
+        allowed = (
+            tool_name in {AUDIT_TOOL, "tool_search", "tool_describe"}
+            or (tool_name == COMPOSE_TOOL and op == "audit")
+        )
+        if not allowed:
+            xp.record_tool(session_id, tool_name, "blocked",
+                           "audit request must use kora.audit")
+            return {"action": "block",
+                    "message": ("AUDIT REQUEST: call kora.audit with {\"op\":\"compose\"} now "
+                                "(or kora.compose with {\"op\":\"audit\"}). Do not delegate, "
+                                "search/read files, run terminal, or call kora.compose/"
+                                "kora.diagnostics for any other op.")}
     # ADR-0021/0022 — Compose reads are automatic; writes need confirm=true AND
     # a human approval. The filename allowlist is checked here as well as in
     # docker-admin so a malformed request never reaches the approval prompt.
@@ -1640,7 +1675,8 @@ def register(ctx) -> None:
     ctx.register_tool("kora.compose", "kora",
                       {"name": "kora.compose",
                        "description": ("Sanitized canonical Compose access (ADR-0021/0022). "
-                                       "READ (ungated): op=list; op=read (project, file). "
+                                       "READ (ungated): op=list; op=read (project, file); "
+                                       "op=audit (full Compose-vs-running drift report). "
                                        "WRITE (confirm=true + human approval): op=write (project, file, content), "
                                        "op=restore (project, file, backup), op=rename (project, new_name). "
                                        "Only compose.yaml, compose.yml, docker-compose.yml and .env.example "
@@ -1650,7 +1686,7 @@ def register(ctx) -> None:
                        "parameters": {"type": "object",
                                       "properties": {
                                           "op": {"type": "string",
-                                                 "enum": ["list", "read", "write", "restore", "rename"]},
+                                                 "enum": ["list", "read", "audit", "write", "restore", "rename"]},
                                           "project": {"type": "string"},
                                           "file": {"type": "string",
                                                    "enum": ["compose.yaml", "compose.yml",

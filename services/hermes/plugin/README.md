@@ -77,8 +77,10 @@ Backups live in `services/<project>/.kora-backups/` (gitignored).
 
 `kora.audit op=compose` is the read-only drift audit: one call compares every
 project's declared services with its actual containers and returns
-missing/extra/not-running/unhealthy findings. It exists so the model never
-writes a 49-project loop or a scratch script.
+missing/extra/not-running/unhealthy findings. `kora.compose op=audit` is an
+alias for models that already know the Compose tool. An audit request is
+guarded: delegation, file searches/reads, terminal and non-audit Compose calls
+are blocked, so the model has one path.
 
 Total: 30 tools, 5 hooks.
 
@@ -122,5 +124,8 @@ Total: 30 tools, 5 hooks.
   uses KORA tools only, never shell `docker`/`docker compose` commands.
 * Phase 6.6 (audit report) — the server returns `report_text` (headline + only
   drift rows); the model returns it verbatim, so it cannot truncate or regroup.
+* Phase 6.7 (audit routing) — `kora.compose op=audit` alias plus a deterministic
+  audit-request guard: delegate/search/read/terminal/non-audit Compose calls are
+  blocked, leaving `kora.audit` (or the alias) as the only path.
 
 See `Documentation/Phase3/KORA_Controlled_Administration.md`.
