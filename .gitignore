@@ -13,7 +13,11 @@ Thumbs.db
 *.log
 *.tmp
 *.bak
+*.bak-*
 *.swp
+
+# docker-admin Compose write backups (ADR-0022)
+.kora-backups/
 
 # Local agent session transcripts (not repo content)
 session-*.md

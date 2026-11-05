@@ -23,7 +23,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: homelab/docker-admin:1.3.0
+    image: homelab/docker-admin:1.4.0
     container_name: docker-admin
     hostname: docker-admin
     restart: unless-stopped
@@ -58,6 +58,11 @@ services:
       # validation/deploy. Contains gitignored .env files; the HTTP API never
       # returns file contents or resolved Compose output.
       - /home/fatherfrank/projects/homelab:/repo:ro
+      # ADR-0021/0022: only the services tree is writable, and only the
+      # allowlisted Compose/.env.example files are exposed by the HTTP API.
+      # .env remains readable by this uid-1000 helper for Compose substitution
+      # but is never returned or accepted as a write target.
+      - /home/fatherfrank/projects/homelab/services:/repo/services:rw
       # Read-only data mounts, used only for statvfs (free space / inodes) in
       # /diagnostics/host. There is no file-reading endpoint, so these expose
       # capacity numbers only.

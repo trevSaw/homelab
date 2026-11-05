@@ -4,8 +4,8 @@ document_type: README
 service: docker-admin
 owner: Homelab
 status: Active
-version: 1.0.0
-last_reviewed: 2026-10-06
+version: 1.1.0
+last_reviewed: 2026-11-05
 related_documents:
   - Architecture/decisions/ADR-0012-KORA-Controlled-Docker-Administration.md
   - Documentation/Phase3/KORA_Controlled_Administration.md
@@ -59,6 +59,11 @@ All endpoints require `Authorization: Bearer $DOCKER_ADMIN_TOKEN` except
 | POST | `/jobs/novelas/<job-id>/cancel` | Stop a running Novelas job | **write** |
 | POST | `/compose/validate` | `docker compose config --quiet` for one project | read |
 | POST | `/compose/up` | `docker compose up -d --no-build` for one project (recreate/deploy), then report | **write** |
+| GET | `/repo/services` | List project dirs with a Compose file (names only) | read |
+| GET | `/repo/service/<project>/<file>` | Raw allowlisted Compose/`.env.example` text | read |
+| POST | `/repo/service/<project>/<file>` | Validate, back up and atomically write one allowlisted file | **write** |
+| POST | `/repo/service/<project>/<file>/restore` | Restore a named `.kora-backups/` backup, revalidate | **write** |
+| POST | `/repo/project/<project>/rename` | Rename one project directory | **write** |
 | POST | `/jobs/novelas` | Start one Novelas pipeline job (fixed argv, fixed mounts) | **write** |
 | GET | `/jobs/novelas` | Recent Novelas jobs (state, age) | read |
 | GET | `/jobs/novelas/<job-id>` | One job: container state, log tail, machine-readable result | read |
@@ -74,8 +79,29 @@ exec, attach, kill, build, pull, push, arbitrary `docker <anything>`, arbitrary
 Docker API paths, raw `docker compose config` output (would resolve secrets).
 
 **Control-plane protection:** the helper refuses to restart `hermes` or
-`docker-admin`, and refuses to `compose up` `hermes`, `docker-admin` or the
-deprecated `taskbridge`. Write endpoints require `{"confirm": true}`.
+`docker-admin`, and refuses to `compose up`, write or rename `hermes`,
+`docker-admin` or the deprecated `taskbridge`. Write endpoints require
+`{"confirm": true}`.
+
+### Compose read/authoring (ADR-0021/0022)
+
+The `/repo/service/...` endpoints are a **filename allowlist**, not a directory
+mount. Only `compose.yaml`, `compose.yml`, `docker-compose.yml` and
+`.env.example` under `services/<project>/` are reachable. `.env`, source,
+scripts, `.git` and `Personal/` are never returned or accepted as write
+targets. Reads are capped at 200 KB and reject symlinks; `.env.example` hard
+links are rejected.
+
+Writes validate Compose with `docker compose config -q` before touching the
+canonical file, copy the current file to
+`services/<project>/.kora-backups/<file>.bak-<ts>-<hex>` (gitignored), then
+replace atomically and return a unified diff. `restore` reads a named backup,
+revalidates and backs up the current file first. `rename` moves one project
+directory and refuses an existing destination. There is no delete/remove.
+
+The helper mounts `/repo` read-only and adds a nested read-write mount of
+`services/` only. It runs as uid 1000 (repo owner), so it can read `.env` for
+Compose substitution; the HTTP API never returns it.
 
 ### The Novelas job
 

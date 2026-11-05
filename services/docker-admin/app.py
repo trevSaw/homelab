@@ -25,6 +25,11 @@ Exposed (all require ``Authorization: Bearer <token>`` except ``/healthz``):
   POST /containers/<name>/restart    {"confirm": true}
   POST /compose/validate             {"project": "...", "service": "..." (optional)}
   POST /compose/up                   {"project": "...", "service": "..." (optional), "confirm": true}
+  GET  /repo/services                list project dirs with a Compose file (no contents)
+  GET  /repo/service/<project>/<file>  raw allowlisted file (Compose or .env.example)
+  POST /repo/service/<project>/<file>  {"content": "...", "confirm": true}
+  POST /repo/service/<project>/<file>/restore  {"backup": "<name>", "confirm": true}
+  POST /repo/project/<project>/rename  {"new_name": "...", "confirm": true}
   POST /containers/<name>/start      {"confirm": true}
   POST /containers/<name>/stop       {"confirm": true, "timeout": 20}
   POST /jobs/novelas/<job-id>/cancel {"confirm": true}
@@ -45,18 +50,21 @@ file, and the request never reaches a shell.
 
 from __future__ import annotations
 
+import difflib
 import hmac
 import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 PORT = int(os.environ.get("DOCKER_ADMIN_PORT", "8765"))
 REPO = os.environ.get("DOCKER_ADMIN_REPO", "/repo")
@@ -69,19 +77,28 @@ if not TOKEN:
     raise SystemExit(2)
 
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml")
+# The only files KORA may read or write under services/<project>/. `.env` is
+# deliberately absent: the helper can read it for Compose substitution, but the
+# HTTP API must never return it or accept it as a write target.
+SERVICE_FILE_ALLOWLIST = COMPOSE_FILES + (".env.example",)
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]*$")
+BACKUP_FILENAME_RE = re.compile(r"^.+\.bak-\d{14}-[a-f0-9]{4}$")
 
 CMD_TIMEOUT = int(os.environ.get("DOCKER_ADMIN_TIMEOUT", "90"))
 MAX_LOG_TAIL = 1000
 DEFAULT_LOG_TAIL = 100
 MAX_OUTPUT_BYTES = 200_000
+MAX_SERVICE_FILE_BYTES = 200_000
+MAX_BODY_BYTES = 400_000
+BACKUP_DIR_NAME = ".kora-backups"
 
 # Control-plane / self-reference protection. These must not be lifecycle-managed
 # through this helper (a model must not restart the brain or its own tool).
 DENY_RESTART = {"hermes", "docker-admin"}
 DENY_DEPLOY_PROJECTS = {"hermes", "docker-admin", "taskbridge"}
+DENY_WRITE_PROJECTS = DENY_DEPLOY_PROJECTS
 
 # --- Novelas job runner ---------------------------------------------------- #
 # One named operation, not a general exec. The caller may pick a mode, a batch
@@ -386,19 +403,243 @@ def _inspect_volume(name: str) -> dict:
     }
 
 
-def _compose_file(project: str) -> str:
-    if not PROJECT_RE.match(project):
+def _project_dir(project: str, *, must_exist: bool = True) -> str:
+    """Resolve one project directory, confined to SERVICES_DIR."""
+    if not PROJECT_RE.match(project or ""):
         raise AdminError(400, "invalid-project", target=project)
-    base = os.path.realpath(os.path.join(SERVICES_DIR, project))
-    if not (base == os.path.realpath(SERVICES_DIR) or base.startswith(os.path.realpath(SERVICES_DIR) + os.sep)):
+    root = os.path.realpath(SERVICES_DIR)
+    base = os.path.realpath(os.path.join(root, project))
+    if not (base == root or base.startswith(root + os.sep)):
         raise AdminError(400, "project-outside-services", target=project)
-    if not os.path.isdir(base):
+    if must_exist and not os.path.isdir(base):
         raise AdminError(404, "project-not-found", target=project)
+    return base
+
+
+def _compose_file(project: str) -> str:
+    base = _project_dir(project)
     for fname in COMPOSE_FILES:
         candidate = os.path.join(base, fname)
-        if os.path.isfile(candidate):
+        if os.path.isfile(candidate) and not os.path.islink(candidate):
             return candidate
     raise AdminError(404, "compose-file-not-found", target=project)
+
+
+def _service_file_path(project: str, filename: str, *, must_exist: bool = True,
+                       allow_missing_dir: bool = False) -> str:
+    """Resolve one allowlisted service file; reject symlinks and hardlinked templates."""
+    if filename not in SERVICE_FILE_ALLOWLIST:
+        raise AdminError(400, "file-not-allowed", file=filename,
+                         allowed=list(SERVICE_FILE_ALLOWLIST))
+    base = _project_dir(project, must_exist=not allow_missing_dir)
+    path = os.path.join(base, filename)
+    if os.path.islink(path):
+        raise AdminError(400, "symlink-rejected", file=filename,
+                         reason="service files must be regular files, not symlinks")
+    if os.path.exists(path):
+        if not os.path.isfile(path):
+            raise AdminError(400, "not-a-file", file=filename)
+        real = os.path.realpath(path)
+        if not (real == base or real.startswith(base + os.sep)):
+            raise AdminError(400, "file-outside-project", file=filename)
+        if filename == ".env.example" and os.stat(path).st_nlink > 1:
+            raise AdminError(400, "hardlink-rejected", file=filename,
+                             reason=".env.example must not be a hard link")
+    elif must_exist:
+        raise AdminError(404, "file-not-found", file=filename)
+    return path
+
+
+def _list_projects() -> dict:
+    """List project directories that contain a Compose file. No contents, no extra paths."""
+    root = os.path.realpath(SERVICES_DIR)
+    try:
+        with os.scandir(root) as scan:
+            entries = sorted(scan, key=lambda e: e.name)
+    except OSError as exc:
+        raise AdminError(500, "services-dir-unreadable", detail=str(exc)[:200])
+    projects = []
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False) or not PROJECT_RE.match(entry.name):
+            continue
+        try:
+            compose = _compose_file(entry.name)
+        except AdminError:
+            continue
+        has_env_example = False
+        try:
+            _service_file_path(entry.name, ".env.example", must_exist=True)
+            has_env_example = True
+        except AdminError:
+            pass
+        projects.append({
+            "name": entry.name,
+            "compose_file": os.path.basename(compose),
+            "has_env_example": has_env_example,
+        })
+    return {"service": "docker-admin", "status": "ok",
+            "count": len(projects), "projects": projects}
+
+
+def _read_service_file(project: str, filename: str) -> dict:
+    path = _service_file_path(project, filename, must_exist=True)
+    size = os.path.getsize(path)
+    if size > MAX_SERVICE_FILE_BYTES:
+        raise AdminError(413, "file-too-large", file=filename,
+                         max_bytes=MAX_SERVICE_FILE_BYTES)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+    except UnicodeDecodeError:
+        raise AdminError(400, "not-utf8", file=filename)
+    return {
+        "service": "docker-admin", "status": "ok",
+        "project": project, "file": filename,
+        "bytes": size, "mtime": os.path.getmtime(path),
+        "content": content,
+    }
+
+
+def _validate_compose_text(base: str, content: str) -> None:
+    """Validate Compose text with the real plugin before replacing the canonical file."""
+    fd, tmp = tempfile.mkstemp(prefix=".compose-check-", suffix=".yaml", dir=base)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        rc, out, err = _run(
+            [DOCKER, "compose", "--project-directory", base,
+             "-f", tmp, "config", "--quiet"],
+            timeout=60, cwd=base,
+        )
+        if rc != 0:
+            raise AdminError(400, "compose-invalid", exit_code=rc,
+                             detail=(err or out).strip()[:2000])
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _write_service_file(project: str, filename: str, content: str) -> dict:
+    """Validate, back up, then atomically replace one allowlisted service file."""
+    if project in DENY_WRITE_PROJECTS:
+        raise AdminError(403, "write-target-denied", target=project,
+                         reason="control-plane project is not writable through this helper")
+    if filename not in SERVICE_FILE_ALLOWLIST:
+        raise AdminError(400, "file-not-allowed", file=filename,
+                         allowed=list(SERVICE_FILE_ALLOWLIST))
+    if not isinstance(content, str) or not content.strip():
+        raise AdminError(400, "content-required")
+    raw = content.encode("utf-8")
+    if len(raw) > MAX_SERVICE_FILE_BYTES:
+        raise AdminError(413, "content-too-large", max_bytes=MAX_SERVICE_FILE_BYTES)
+
+    base = _project_dir(project, must_exist=False)
+    created = not os.path.isdir(base)
+    if created:
+        try:
+            os.makedirs(base, mode=0o775)
+        except FileExistsError:
+            created = False
+    path = _service_file_path(project, filename, must_exist=False,
+                              allow_missing_dir=True)
+    if filename in COMPOSE_FILES:
+        _validate_compose_text(base, content)
+
+    old = ""
+    backup_name = None
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                old = fh.read()
+            backup_dir = os.path.join(base, BACKUP_DIR_NAME)
+            os.makedirs(backup_dir, mode=0o775, exist_ok=True)
+            backup_name = "%s.bak-%s-%s" % (
+                filename, time.strftime("%Y%m%d%H%M%S"), secrets.token_hex(2))
+            shutil.copy2(path, os.path.join(backup_dir, backup_name))
+        except OSError as exc:
+            raise AdminError(500, "backup-failed", detail=str(exc)[:200])
+
+    fd, tmp = tempfile.mkstemp(prefix=".write-", suffix=".tmp", dir=base)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        mode = (os.stat(path).st_mode & 0o777) if os.path.exists(path) else 0o644
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    diff = "".join(difflib.unified_diff(
+        old.splitlines(True), content.splitlines(True),
+        fromfile=filename + ".before", tofile=filename + ".after",
+    ))[:4000]
+    return {
+        "service": "docker-admin", "status": "ok",
+        "project": project, "file": filename, "created": created,
+        "bytes": len(raw), "backup": backup_name, "diff": diff,
+        "compose_valid": True if filename in COMPOSE_FILES else None,
+    }
+
+
+def _restore_service_file(project: str, filename: str, backup: str) -> dict:
+    if project in DENY_WRITE_PROJECTS:
+        raise AdminError(403, "write-target-denied", target=project,
+                         reason="control-plane project is not writable through this helper")
+    if filename not in SERVICE_FILE_ALLOWLIST:
+        raise AdminError(400, "file-not-allowed", file=filename,
+                         allowed=list(SERVICE_FILE_ALLOWLIST))
+    if not backup or os.path.basename(backup) != backup:
+        raise AdminError(400, "invalid-backup", backup=backup)
+    expected = re.compile(r"^%s\.bak-\d{14}-[a-f0-9]{4}$" % re.escape(filename))
+    if not expected.match(backup):
+        raise AdminError(400, "invalid-backup", backup=backup,
+                         reason="backup must be <file>.bak-<14-digit-ts>-<4-hex>")
+    base = _project_dir(project)
+    backup_dir = os.path.join(base, BACKUP_DIR_NAME)
+    src = os.path.join(backup_dir, backup)
+    if os.path.islink(src) or not os.path.isfile(src):
+        raise AdminError(404, "backup-not-found", backup=backup)
+    real = os.path.realpath(src)
+    if not real.startswith(os.path.realpath(backup_dir) + os.sep):
+        raise AdminError(400, "backup-outside-project", backup=backup)
+    size = os.path.getsize(src)
+    if size > MAX_SERVICE_FILE_BYTES:
+        raise AdminError(413, "backup-too-large", backup=backup,
+                         max_bytes=MAX_SERVICE_FILE_BYTES)
+    with open(src, "r", encoding="utf-8") as fh:
+        content = fh.read()
+    result = _write_service_file(project, filename, content)
+    result["restored_from"] = backup
+    return result
+
+
+def _rename_project(old: str, new: str) -> dict:
+    if old in DENY_WRITE_PROJECTS or new in DENY_WRITE_PROJECTS:
+        raise AdminError(403, "rename-target-denied", target=old,
+                         reason="control-plane project is not renameable through this helper")
+    if not PROJECT_RE.match(new or ""):
+        raise AdminError(400, "invalid-new-name", target=new)
+    old_dir = _project_dir(old)
+    root = os.path.realpath(SERVICES_DIR)
+    new_dir = os.path.join(root, new)
+    if os.path.lexists(new_dir):
+        raise AdminError(409, "destination-exists", target=new)
+    compose = _compose_file(old)
+    os.rename(old_dir, new_dir)
+    return {
+        "service": "docker-admin", "status": "ok",
+        "old": old, "new": new,
+        "compose_file": os.path.relpath(
+            os.path.join(new_dir, os.path.basename(compose)), REPO),
+    }
 
 
 def _compose_validate(project: str) -> dict:
@@ -1168,6 +1409,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
+        if length > MAX_BODY_BYTES:
+            raise AdminError(413, "body-too-large", max_bytes=MAX_BODY_BYTES)
         raw = self.rfile.read(length)
         try:
             data = json.loads(raw.decode("utf-8"))
@@ -1240,6 +1483,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, _diag_ports(port))
             if len(parts) == 3 and parts[0] == "diagnostics" and parts[1] == "compose":
                 return self._send(200, _diag_compose(parts[2]))
+            if path == "/repo/services":
+                return self._send(200, _list_projects())
+            if len(parts) == 4 and parts[0] == "repo" and parts[1] == "service":
+                return self._send(200, _read_service_file(parts[2], parts[3]))
             return self._send(404, {"status": "error", "error": "not-found", "path": path})
         except AdminError as e:
             return self._send(e.status, {"status": "error", "error": e.message, **e.extra})
@@ -1273,6 +1520,23 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("confirm") is not True:
                     raise AdminError(400, "confirmation-required")
                 return self._send(200, _novelas_cancel(parts[2]))
+            if (len(parts) == 5 and parts[0] == "repo" and parts[1] == "service"
+                    and parts[4] == "restore"):
+                if body.get("confirm") is not True:
+                    raise AdminError(400, "confirmation-required")
+                return self._send(200, _restore_service_file(
+                    parts[2], parts[3], str(body.get("backup", ""))))
+            if (len(parts) == 4 and parts[0] == "repo" and parts[1] == "project"
+                    and parts[3] == "rename"):
+                if body.get("confirm") is not True:
+                    raise AdminError(400, "confirmation-required")
+                return self._send(200, _rename_project(
+                    parts[2], str(body.get("new_name", ""))))
+            if len(parts) == 4 and parts[0] == "repo" and parts[1] == "service":
+                if body.get("confirm") is not True:
+                    raise AdminError(400, "confirmation-required")
+                return self._send(200, _write_service_file(
+                    parts[2], parts[3], body.get("content", "")))
             if path == "/compose/validate":
                 project = str(body.get("project", "")).strip()
                 if not project:

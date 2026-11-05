@@ -225,3 +225,122 @@ def test_novelas_cancel_validates_job_id(mod):
     for bad in ("", "abc", "0123456789AB", "../x", "0123456789ab;ls"):
         with pytest.raises(mod.AdminError):
             mod._novelas_cancel(bad)
+
+
+# --- Compose read/write projection (ADR-0021/0022) ------------------------ #
+
+def _services_fixture(tmp_path, mod):
+    services = tmp_path / "services"
+    (services / "alpha").mkdir(parents=True)
+    (services / "alpha" / "compose.yaml").write_text("services: {}\n")
+    (services / "alpha" / ".env").write_text("SECRET=do-not-read\n")
+    (services / "alpha" / "app.py").write_text("print('source')\n")
+    (services / "beta").mkdir()
+    (services / "beta" / "compose.yml").write_text("services: {}\n")
+    (services / "beta" / ".env.example").write_text("EXAMPLE=1\n")
+    (services / "noise").mkdir()
+    (services / "noise" / "README.md").write_text("not a project\n")
+    return services
+
+
+def test_list_projects_only_returns_compose_projects(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    out = mod._list_projects()
+    assert [p["name"] for p in out["projects"]] == ["alpha", "beta"]
+    assert out["projects"][0]["compose_file"] == "compose.yaml"
+    assert out["projects"][1]["has_env_example"] is True
+
+
+def test_service_file_allowlist_rejects_env_source_and_traversal(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    assert mod._read_service_file("alpha", "compose.yaml")["content"] == "services: {}\n"
+    for bad in (".env", "app.py", "README.md", "../alpha/compose.yaml"):
+        with pytest.raises(mod.AdminError):
+            mod._read_service_file("alpha", bad)
+    with pytest.raises(mod.AdminError):
+        mod._read_service_file("../alpha", "compose.yaml")
+
+
+def test_env_example_symlink_to_env_is_rejected(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    (services / "beta" / "compose.yml").unlink()
+    (services / "beta" / ".env").write_text("SECRET=1\n")
+    (services / "beta" / ".env.example").unlink()
+    (services / "beta" / ".env.example").symlink_to(".env")
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    with pytest.raises(mod.AdminError) as err:
+        mod._read_service_file("beta", ".env.example")
+    assert err.value.message == "symlink-rejected"
+
+
+def test_write_validates_backs_up_and_diff_does_not_touch_env(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    monkeypatch.setattr(mod, "_run", lambda *a, **k: (0, "", ""))
+    new = "services:\n  web:\n    image: nginx:1.27\n"
+    out = mod._write_service_file("alpha", "compose.yaml", new)
+    assert (services / "alpha" / "compose.yaml").read_text() == new
+    assert out["backup"]
+    assert (services / "alpha" / mod.BACKUP_DIR_NAME / out["backup"]).is_file()
+    assert "image: nginx" in out["diff"]
+    # The .env is untouched and still unreadable through the API.
+    assert (services / "alpha" / ".env").read_text() == "SECRET=do-not-read\n"
+    with pytest.raises(mod.AdminError):
+        mod._read_service_file("alpha", ".env")
+
+
+def test_invalid_compose_does_not_replace_canonical_file(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    monkeypatch.setattr(mod, "_run", lambda *a, **k: (1, "", "invalid yaml"))
+    with pytest.raises(mod.AdminError) as err:
+        mod._write_service_file("alpha", "compose.yaml", "services: [\n")
+    assert err.value.message == "compose-invalid"
+    assert (services / "alpha" / "compose.yaml").read_text() == "services: {}\n"
+
+
+def test_control_plane_cannot_be_written_or_renamed(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    (services / "hermes").mkdir()
+    (services / "hermes" / "compose.yaml").write_text("services: {}\n")
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    monkeypatch.setattr(mod, "_run", lambda *a, **k: (0, "", ""))
+    with pytest.raises(mod.AdminError) as err:
+        mod._write_service_file("hermes", "compose.yaml", "services: {}\n")
+    assert err.value.status == 403
+    with pytest.raises(mod.AdminError) as err:
+        mod._rename_project("alpha", "hermes")
+    assert err.value.status == 403
+
+
+def test_restore_uses_backup_and_revalidates(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    monkeypatch.setattr(mod, "_run", lambda *a, **k: (0, "", ""))
+    original = (services / "alpha" / "compose.yaml").read_text()
+    written = mod._write_service_file("alpha", "compose.yaml", "services:\n  web:\n    image: nginx\n")
+    assert (services / "alpha" / "compose.yaml").read_text() != original
+    restored = mod._restore_service_file("alpha", "compose.yaml", written["backup"])
+    assert (services / "alpha" / "compose.yaml").read_text() == original
+    assert restored["restored_from"] == written["backup"]
+
+
+def test_restore_rejects_path_traversal_and_bad_backup_name(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    for bad in ("../compose.yaml", "compose.yaml.bak-20260101010101", "x/../compose.yaml.bak-20260101010101-abcd"):
+        with pytest.raises(mod.AdminError):
+            mod._restore_service_file("alpha", "compose.yaml", bad)
+
+
+def test_rename_project_moves_directory(mod, tmp_path, monkeypatch):
+    services = _services_fixture(tmp_path, mod)
+    monkeypatch.setattr(mod, "SERVICES_DIR", str(services))
+    out = mod._rename_project("alpha", "alpha-renamed")
+    assert out["old"] == "alpha"
+    assert (services / "alpha-renamed" / "compose.yaml").is_file()
+    assert not (services / "alpha").exists()
+    with pytest.raises(mod.AdminError):
+        mod._rename_project("alpha-renamed", "beta")
