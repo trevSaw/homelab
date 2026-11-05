@@ -67,6 +67,24 @@ The read path is **content-selected**, not directory-mounted. The only way to
 obtain `.env` would be a code change to the allowlist, which is reviewable and
 tested.
 
+## Amendment (2026-11-05) — one-call drift audit
+
+The first real audit request showed that a 20B model cannot reliably iterate 49
+projects with `kora.compose` + `kora.diagnostics`; it attempted a scratch script
+that called a nonexistent `kora` CLI and `docker ps`. Add one read-only endpoint,
+`GET /audit/compose`, inside the same boundary:
+
+- For each project it runs `docker compose config --services` (declared service
+  names) and `docker compose ps --all --format json` (actual containers).
+- It reports `missing`, `extra`, `not-running`, `unhealthy`,
+  `project-not-running` and `compose-config-failed`.
+- It returns service names and container state only; no environment values,
+  no resolved config, no writes.
+- KORA reaches it through `kora.audit op=compose`, one call, ungated.
+
+This does not add a new boundary or privilege; it replaces an unreliable
+model-side loop with a read-only operation on the approved helper.
+
 ## Alternatives Considered
 
 | Option | Pros | Cons | Verdict |

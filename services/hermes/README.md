@@ -283,6 +283,11 @@ and the human approval gate (`compose_<op>:<project>`); subagents are blocked.
 Backups live in `services/<project>/.kora-backups/` (gitignored). There is no
 delete/remove. The repo remains the source of truth.
 
+`kora.audit op=compose` is a separate read-only one-call audit: it compares
+each project's declared services with its actual containers and reports
+missing/extra/not-running/unhealthy findings. It is not approval-gated and
+never returns environment values.
+
 ## External web research (Phase 5)
 
 KORA has governed external web research through the **self-hosted SearXNG**

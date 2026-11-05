@@ -34,6 +34,7 @@ Discord / Open WebUI  ->  Hermes (KORA)  ->  docker-admin  ->  Docker
 | "is the stack for kavita up" | `kora.diagnostics` (`compose`) | no |
 | "what containers are running" | `kora.docker_list` / `kora.docker_inspect` | no |
 | "list service projects / show the kavita compose file" | `kora.compose` (`list`, `read`) | no |
+| "audit Compose projects against running containers" | `kora.audit` (`compose`) | no |
 | "create/edit a compose file or `.env.example`" | `kora.compose` (`write`) | **yes** — approval |
 | "rename the kavita project directory" | `kora.compose` (`rename`) | **yes** — approval |
 | "roll back that compose edit" | `kora.compose` (`restore`) | **yes** — approval |
@@ -104,7 +105,7 @@ matching `started_at`.
 ## Operating notes
 
 - `docker-admin` health and version: `docker exec hermes curl -s http://docker-admin:8765/healthz`.
-- KORA tool inventory: `docker exec hermes hermes plugins doctor kora` (29 tools currently).
+- KORA tool inventory: `docker exec hermes hermes plugins doctor kora` (30 tools currently).
 - Model policy: delegation runs on `deepseek-v4.1-flash`; `deepseek-v4-pro` is
   forbidden (`services/hermes/README.md`, "Model policy").
 - Discord currently gets the toolsets `connections, file, kora, taskbridge,

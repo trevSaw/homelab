@@ -24,7 +24,7 @@ Narrow, token-authenticated Docker administration helper for KORA/Hermes
 
 ## Runtime Information
 - Container name: `docker-admin`
-- Image: `homelab/docker-admin:1.4.0` (built from `Dockerfile`, `python:3.12-slim`)
+- Image: `homelab/docker-admin:1.5.2` (built from `Dockerfile`, `python:3.12-slim`)
 - User: `1000:1000` (repo owner, reads `/repo` 0600 `.env` for Compose) + group `999` (host `docker` gid)
 - Ports: none published (`8765` on internal `kora-admin` network only)
 - Networks: `kora-admin` (internal)
@@ -68,3 +68,6 @@ Narrow, token-authenticated Docker administration helper for KORA/Hermes
   written or renamed. There is no delete/remove.
 - KORA reaches these through one tool, `kora.compose`; writes are
   approval-gated (`compose_<op>:<project>`).
+- Audit: `GET /audit/compose` is a read-only, one-call drift report (declared
+  services vs actual containers: missing/extra/not-running/unhealthy). KORA
+  reaches it through `kora.audit op=compose`; no script or per-project loop.
