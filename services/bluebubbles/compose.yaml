@@ -1,0 +1,82 @@
+# BlueBubbles Server (macOS guest) — Draft, pending ARB review.
+# BlueBubbles requires macOS; this stack runs a macOS VM via Docker-OSX.
+# Exceptions are documented in README.md (KVM passthrough, published VNC port,
+# root container, container-internal GNU/Linux install).
+name: bluebubbles
+
+services:
+  bluebubbles:
+    # Pinned by digest: sickcodes/docker-osx:latest (2025-11-11 build).
+    image: sickcodes/docker-osx@sha256:3a3c82c79bc4e73531f819ccdfa4053b3084efd7c1f645678dbf8b4b3a24369c
+    container_name: bluebubbles
+    hostname: bluebubbles
+    restart: unless-stopped
+    # EXCEPTION (Security §9): the image runs QEMU and its own passwordless-sudo
+    # bootstrap as root; a non-root user is not supported upstream.
+    env_file:
+      - .env
+    environment:
+      TZ: ${TZ:-UTC}
+      SHORTNAME: ${BLUEBUBBLES_MACOS_VERSION:-sonoma}
+      MASTER_PLIST_URL: ${BLUEBUBBLES_MASTER_PLIST_URL:-https://raw.githubusercontent.com/sickcodes/osx-serial-generator/master/config-custom-sonoma.plist}
+      CPU: ${BLUEBUBBLES_CPU:-Haswell-noTSX}
+      RAM: ${BLUEBUBBLES_RAM_GB:-8}
+      SMP: "2"
+      CORES: "2"
+      WIDTH: "1920"
+      HEIGHT: "1080"
+      IMAGE_PATH: /image
+      IMAGE_FORMAT: qcow2
+      # Directory, not a file: the serial generator creates this qcow2 on first
+      # boot, and guestfish refuses to overwrite an existing image.
+      BOOTDISK: /bootdisks/OpenCore.qcow2
+      GENERATE_UNIQUE: ${BLUEBUBBLES_GENERATE_UNIQUE:-false}
+      NOPICKER: ${BLUEBUBBLES_NOPICKER:-true}
+      # hostfwd exposes the guest's BlueBubbles listener (1234/tcp) on the container.
+      ADDITIONAL_PORTS: "hostfwd=tcp::1234-:1234,"
+      # Headless QEMU VNC on container port 5999 for the one-time macOS install.
+      EXTRA: "-display none -vnc 0.0.0.0:99,password-secret=secvnc0 -object secret,id=secvnc0,format=raw,data=${BLUEBUBBLES_VNC_PASSWORD:-changeme}"
+    volumes:
+      - /mnt/monarch/appdata/bluebubbles/maindisk.qcow2:/image
+      - /mnt/monarch/appdata/bluebubbles/bootdisks:/bootdisks
+    devices:
+      # EXCEPTION (Hardware passthrough): KVM is required by QEMU.
+      - /dev/kvm
+    # EXCEPTION §13: VNC is not HTTP, so it cannot go through Traefik.
+    # Port is LAN/Tailscale-only; there is no WAN port-forward for 5999.
+    ports:
+      - "5999:5999"
+    networks:
+      - proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.bluebubbles.rule=Host(`blue.fatherfankscloud.uk`)"
+      - "traefik.http.routers.bluebubbles.entrypoints=websecure"
+      - "traefik.http.routers.bluebubbles.tls=true"
+      - "traefik.http.routers.bluebubbles.tls.certresolver=le"
+      - "traefik.http.services.bluebubbles.loadbalancer.server.port=1234"
+      - "com.homelab.service=bluebubbles"
+      - "com.homelab.domain=productivity"
+      - "com.homelab.logging=central"
+    healthcheck:
+      # QEMU VNC listener answers as soon as the VM starts; BlueBubbles on 1234
+      # only exists after the one-time in-guest install.
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/5999'"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: "3.0"
+          memory: 12G
+
+networks:
+  proxy:
+    external: true

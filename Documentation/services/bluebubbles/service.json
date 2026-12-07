@@ -1,0 +1,60 @@
+{
+  "name": "bluebubbles",
+  "display_name": "BlueBubbles",
+  "category": "Messaging",
+  "domain": "productivity",
+  "priority": "Low",
+  "migration_wave": "ad-hoc",
+  "lifecycle_state": "draft",
+  "documentation_status": "present",
+  "repository_sot": "services/bluebubbles/",
+  "compose_file": "services/bluebubbles/compose.yaml",
+  "appdata_path": "/mnt/monarch/appdata/bluebubbles",
+  "image": "sickcodes/docker-osx@sha256:3a3c82c79bc4e73531f819ccdfa4053b3084efd7c1f645678dbf8b4b3a24369c",
+  "networks": ["proxy"],
+  "published_ports": ["5999:5999"],
+  "traefik": {
+    "enabled": true,
+    "host": "blue.fatherfankscloud.uk",
+    "entrypoint": "websecure",
+    "certresolver": "le",
+    "service_port": 1234
+  },
+  "dependencies": [
+    "docker-network:proxy",
+    "traefik",
+    "host-device:/dev/kvm",
+    "dns:blue.fatherfankscloud.uk"
+  ],
+  "risks": "Requires a full macOS guest; iMessage activation in a VM is not guaranteed. VNC is unencrypted. Apple ID required. No SMS without a linked iPhone.",
+  "adr_references": [],
+  "standards": [
+    "HomelabArchitectureStandard",
+    "DockerStandard",
+    "DocumentationStandard",
+    "NamingConventionStandard",
+    "SecurityStandard",
+    "BackupStandard"
+  ],
+  "operations": {
+    "backup": "stop container; copy maindisk.qcow2 and bootdisks/ to backup target",
+    "restore": "stop container; restore qcow2 files into /mnt/monarch/appdata/bluebubbles; compose up -d",
+    "upgrade": "bump Docker-OSX digest in compose.yaml + Versions.md; pull; up -d. macOS upgrades happen in-guest.",
+    "health": "docker healthcheck (QEMU VNC port) + https://blue.fatherfankscloud.uk/ (after in-guest install)"
+  },
+  "exceptions": [
+    "/dev/kvm device passthrough",
+    "published host port 5999 (VNC, not HTTP)",
+    "container runs as root (upstream bootstrap)",
+    "no file-level config mounts; all state inside qcow2",
+    "ARB approval pending - lifecycle Draft"
+  ],
+  "evidence": {
+    "phase": "ad-hoc",
+    "packaged": "2026-12-07",
+    "import": false,
+    "deployed": true,
+    "deployed_date": "2026-12-07",
+    "notes": "VM boots and VNC is reachable; macOS and BlueBubbles guest install pending."
+  }
+}
