@@ -11,8 +11,12 @@
   "compose_file": "services/bluebubbles/compose.yaml",
   "appdata_path": "/mnt/monarch/appdata/bluebubbles",
   "image": "sickcodes/docker-osx@sha256:3a3c82c79bc4e73531f819ccdfa4053b3084efd7c1f645678dbf8b4b3a24369c",
-  "networks": ["proxy"],
-  "published_ports": ["5999:5999"],
+  "networks": [
+    "proxy"
+  ],
+  "published_ports": [
+    "5999:5999"
+  ],
   "traefik": {
     "enabled": true,
     "host": "blue.fatherfankscloud.uk",
@@ -47,7 +51,8 @@
     "published host port 5999 (VNC, not HTTP)",
     "container runs as root (upstream bootstrap)",
     "no file-level config mounts; all state inside qcow2",
-    "ARB approval pending - lifecycle Draft"
+    "ARB approval pending - lifecycle Draft",
+    "public Cloudflare Quick Tunnel (random trycloudflare.com URL)"
   ],
   "evidence": {
     "phase": "ad-hoc",

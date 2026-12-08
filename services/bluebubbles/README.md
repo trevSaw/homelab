@@ -77,14 +77,18 @@ Traefik (nothing listening on 1234 inside the guest).
 ## Connecting a client (work laptop)
 
 The server is reachable on the LAN and over Tailscale only. Public DNS is
-currently a dead wildcard (`0.0.0.9`), so a work laptop needs one of:
+currently a dead wildcard (`0.0.0.9`), so a Tailscale/WireGuard client uses
+the LAN hostname or IP.
 
-1. **Tailscale** — install, log in to the tailnet; split DNS resolves
-   `blue.fatherfankscloud.uk` to mocha's Tailscale IP.
-2. **WireGuard (wg-easy)** — import a peer config; use the LAN hostname or IP.
+For devices that cannot join the tailnet, the BlueBubbles Server app can run
+its built-in **Cloudflare Quick Tunnel** (Settings → Connection → Cloudflare).
+That yields a public `https://<words>.trycloudflare.com` URL protected only by
+the BlueBubbles server password. The URL changes whenever the tunnel restarts.
+Use the BlueBubbles client or a browser at that URL and enter the server
+password from the setup wizard.
 
-Then point the BlueBubbles client at `https://blue.fatherfankscloud.uk` and
-use the server password generated in the BlueBubbles setup wizard.
+A stable alternative is a named Cloudflare Tunnel on
+`blue.fatherfankscloud.uk`; it is not implemented yet.
 
 ## Backup & restore
 
@@ -120,3 +124,4 @@ the VM, not via the image.
 | 2 | Published host port `5999` | VNC is not HTTP and cannot use Traefik | LAN-exposed, unencrypted remote console | Password-protected; no WAN forward; documented as LAN/Tailscale-only | Remove `ports:` and reach VNC via a temporary `socat`/SSH tunnel | Pending ARB |
 | 3 | Container runs as root | Docker-OSX bootstrap uses passwordless sudo | Larger blast radius inside container | `no-new-privileges` would block the bootstrap; no host mounts beyond the two qcow2 files | Not removable without a custom image | Pending ARB |
 | 4 | No file-level config bind-mounts | All state is inside the qcow2 VM disk | Opaque, large backup unit | Documented backup procedure; qcow2 files on SSD | n/a | Pending ARB |
+| 5 | Public Cloudflare Quick Tunnel | Work laptop cannot join the tailnet | Public URL protected only by the BlueBubbles password; URL changes on restart | Random unguessable hostname; server password required; disable when not needed | Settings → Connection → None | Pending ARB |
